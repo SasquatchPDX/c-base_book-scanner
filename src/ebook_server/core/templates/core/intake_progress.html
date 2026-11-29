@@ -19,6 +19,7 @@
     <dl class="metadata">
       <div><dt>Done</dt><dd>{{ row.percent_done }}%</dd></div>
       <div><dt>Pending</dt><dd>{{ row.pending_files }} file{{ row.pending_files|pluralize }} · {{ row.pending_bytes|filesizeformat }} {% if row.transfer_mode == "index" %}to hash{% else %}to copy{% endif %}</dd></div>
+      {% if row.waiting_for_quota %}<div><dt>Waiting for provider quota</dt><dd>{{ row.waiting_for_quota }}</dd></div>{% endif %}
       <div><dt>Needs review</dt><dd>{{ row.needs_review }}</dd></div>
       <div><dt>Complete</dt><dd>{{ row.complete }}</dd></div>
       <div><dt>Failed</dt><dd>{% if row.failed %}<span class="status status-failed">{{ row.failed }}</span>{% else %}0{% endif %}</dd></div>
@@ -33,6 +34,7 @@
 <h2>Web uploads</h2>
 <dl class="metadata">
   <div><dt>Pending</dt><dd>{{ progress.uploads.pending_files }} · {{ progress.uploads.pending_bytes|filesizeformat }}</dd></div>
+  {% if progress.uploads.waiting_for_quota %}<div><dt>Waiting for provider quota</dt><dd>{{ progress.uploads.waiting_for_quota }}</dd></div>{% endif %}
   <div><dt>Needs review</dt><dd>{{ progress.uploads.needs_review }}</dd></div>
   <div><dt>Complete</dt><dd>{{ progress.uploads.complete }}</dd></div>
   <div><dt>Failed</dt><dd>{{ progress.uploads.failed }}</dd></div>

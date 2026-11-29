@@ -9,6 +9,7 @@ from django.core.management.base import BaseCommand
 from django.utils import timezone
 
 from ebook_server.core import conversion, intake, scan_pipeline
+from ebook_server.core.metadata_search import quota_resume_at
 from ebook_server.core.models import ProcessingJob, ScanJob, ScanLog
 from ebook_server.jobs import is_stale_running, rq_pending_job_args, stale_after
 
@@ -52,7 +53,7 @@ class Command(BaseCommand):
                 if is_stale_running(job):
                     stale.append((job, "RUNNING past job timeout (worker likely killed)"))
             elif rq_ids is not None and str(job.job_id) not in rq_ids:
-                age = now - job.scheduled_at
+                age = now - (quota_resume_at(job) or job.scheduled_at)
                 if age > stale_after(job.job_type):
                     stale.append((job, "QUEUED but no RQ job exists for it"))
 
@@ -91,6 +92,8 @@ class Command(BaseCommand):
                 self.stdout.write(f"  -> scan {scan.id} returned to retryable state")
 
         recovered_imports = self._recover_imports(apply)
+        if rq_ids is not None:
+            self._restore_quota_waits(apply, rq_ids)
 
         verb = "recovered" if apply else "would recover"
         self.stdout.write(self.style.SUCCESS(f"{verb} {len(stale)} stale job(s)"))
@@ -116,6 +119,21 @@ class Command(BaseCommand):
             else:
                 self.stdout.write(f"  -> import {job.id} changed meanwhile; left alone")
         return recovered
+
+    def _restore_quota_waits(self, apply: bool, rq_ids: set[str]) -> None:
+        from ebook_server.core.models import ImportJob
+
+        waiting = (
+            ImportJob.objects.filter(state=ImportJob.State.WAITING_FOR_QUOTA)
+            .exclude(source_location__is_paused=True)
+            .order_by("next_retry_at")
+        )
+        for job in waiting.iterator(chunk_size=500):
+            if str(job.pk) in rq_ids:
+                continue
+            self.stdout.write(f"quota-waiting import {job.pk} has no RQ delivery")
+            if apply:
+                intake.schedule_quota_waiting_import(job)
 
     def _fail(self, job: ProcessingJob, reason: str) -> None:
         if job.job_type == ProcessingJob.JobType.CONVERSION:

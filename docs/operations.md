@@ -1442,6 +1442,65 @@ like any other provider failure; raise the maximum or lower worker concurrency i
 this appears during bulk imports. New providers call
 `ebook_server.core.rate_limit.throttle_provider(provider_id)` before each request.
 
+### Provider request quotas and bulk re-identification
+
+Set `BOOK_SCANNER_METADATA_PROVIDER_BUDGETS` in the web and worker environment
+to match the quotas assigned to the site's credentials. Providers have no
+configured daily cap by default. For example, a 1,000-request Google Books quota
+that resets at midnight Pacific time can reserve 50 requests for member lookups.
+
+```dotenv
+BOOK_SCANNER_METADATA_PROVIDER_BUDGETS={"googlebooks":{"per_day":1000,"reset":"00:00 America/Los_Angeles","interactive_reserve":50,"on_exhaustion":"wait"}}
+```
+
+The reset uses an IANA time zone and follows daylight-saving changes. Redis
+shares the counter across workers and counts outbound requests, including
+retries. The reserve is included in the daily budget. Member review searches
+and uploads can use it. An explicit daily-quota HTTP 429 or a sufficiently
+long `Retry-After` blocks new requests until the recorded deadline, independently
+of the transient-failure circuit breaker. If Redis is unreachable, providers
+with a configured quota temporarily stop outbound requests until the shared
+counter is reachable again.
+
+The default per-provider policy `wait` leaves intake in **Waiting for provider
+quota** with the provider and deadline. The original stays at its source until
+intake resumes. Set `on_exhaustion` to `skip` to let intake continue with
+available providers and report the missing result. Run RQ workers with
+`--with-scheduler` to resume paused work automatically. RQ uses the existing
+main queue for intake and bulk re-identification. Member review searches use the
+existing higher-priority metadata queue and can replace a queued bulk search.
+Inline development jobs report quota exhaustion and continue with available
+providers because there is no scheduler to resume them.
+After a lost Redis queue, `recover_stale_jobs --apply` restores waiting import
+deliveries. `/healthz/dependencies/` shows provider budgets and reset deadlines,
+and `/metrics` reports `ebook_server_metadata_provider_budget_remaining{provider}`.
+
+The following examples count, schedule, and track follow-up searches.
+
+```bash
+uv run python manage.py reidentify_reviews --source-location 4 --failed-provider googlebooks --dry-run
+uv run python manage.py reidentify_reviews --source upload --missing-provider dnb --below-score 0.80 --limit 500
+uv run python manage.py reidentify_reviews --source scan --no-candidates --limit 100
+uv run python manage.py reidentify_reviews --status
+```
+
+Without filters, the command considers open metadata reviews whose latest search
+didn't get an answer from every configured provider. `--source` accepts
+`upload`, `incoming_folder`, `network_source`, or `scan`. Use repeatable
+`--failed-provider` and `--missing-provider` arguments to target provider
+errors, skipped requests, or providers absent from the latest search. Select
+reviews in Django admin and choose **Re-run incomplete provider searches for
+selected reviews** to submit the same background workflow. Re-running skips
+reviews with active jobs or complete provider coverage.
+
+Bulk searches derive terms from stored source evidence, query every configured
+provider and wait for quota. Successful replies from a paused search
+can be reused after the reset without spending the new window's quota again.
+Strong results can resolve unclaimed reviews through the existing intake checks.
+Ambiguous results refresh candidates for a reviewer. `--status` reports queued,
+running, quota-waiting, successful, failed, auto-accepted and still-open reviews
+across the latest bulk attempt for each review.
+
 `BOOK_SCANNER_METADATA_USER_AGENT` defaults to a project identifier with the
 repository URL; an empty value uses that default. Override it to add a contact
 address for your deployment.

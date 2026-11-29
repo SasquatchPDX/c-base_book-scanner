@@ -8,6 +8,6 @@
 </dl>
 {% if search.error %}<p class="error">{{ search.error }}</p>{% endif %}
 {% if search.provider_rows %}<table class="provider-outcomes"><thead><tr><th scope="col">Provider</th><th scope="col">Outcome</th><th scope="col">Results</th><th scope="col">Time</th></tr></thead><tbody>
-{% for row in search.provider_rows %}<tr data-provider="{{ row.provider_id }}" data-provider-status="{{ row.status }}"><td>{{ row.provider_id }}</td><td>{% if row.status == "error" %}<span class="error">Error: {{ row.error }}</span>{% else %}{{ row.status_label }}{% endif %}</td><td>{{ row.result_count }}</td><td>{{ row.duration_seconds|floatformat:1 }} s</td></tr>
+{% for row in search.provider_rows %}<tr data-provider="{{ row.provider_id }}" data-provider-status="{{ row.status }}"><td>{{ row.provider_id }}</td><td>{% if row.status == "error" %}<span class="error">Error: {{ row.error }}</span>{% elif row.status == "quota_exhausted" or row.status == "quota_unavailable" %}{{ row.error }}{% else %}{{ row.status_label }}{% endif %}</td><td>{{ row.result_count }}</td><td>{{ row.duration_seconds|floatformat:1 }} s</td></tr>
 {% endfor %}</tbody></table>{% elif search.state == "complete" %}<p class="muted">No metadata providers are configured.</p>{% endif %}
 </div>

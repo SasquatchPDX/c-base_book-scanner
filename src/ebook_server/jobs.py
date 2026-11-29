@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Protocol
 
 import structlog
@@ -61,6 +61,16 @@ class ConfiguredQueue:
     queue: Queue
 
     def enqueue(self, func: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
+        self._configure(func, kwargs)
+        return self.queue.enqueue(func, *args, **kwargs)
+
+    def enqueue_at(
+        self, when: datetime, func: Callable[..., Any], *args: Any, **kwargs: Any
+    ) -> Any:
+        self._configure(func, kwargs)
+        return self.queue.enqueue_at(when, func, *args, **kwargs)
+
+    def _configure(self, func: Callable[..., Any], kwargs: dict[str, Any]) -> None:
         kwargs.setdefault(
             "job_timeout",
             settings.BOOK_SCANNER_QUEUE_JOB_TIMEOUT_SECONDS,
@@ -93,7 +103,6 @@ class ConfiguredQueue:
                     hint="start a worker with --with-scheduler for delayed retries",
                 )
             kwargs["retry"] = Retry(max=settings.BOOK_SCANNER_QUEUE_RETRY_MAX, interval=interval)
-        return self.queue.enqueue(func, *args, **kwargs)
 
 
 DEFAULT_OCR_JOB_TIMEOUT_SECONDS = 2 * 60 * 60

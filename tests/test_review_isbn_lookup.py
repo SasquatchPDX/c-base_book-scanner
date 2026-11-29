@@ -307,10 +307,10 @@ def test_isbn_match_of_a_superseded_search_is_not_auto_accepted(
 
     original_publish = review_identification._publish
 
-    def publish_then_supersede(**kwargs: Any) -> str:
-        reason = original_publish(**kwargs)
+    def publish_then_supersede(**kwargs: Any) -> tuple[str, int | None]:
+        result = original_publish(**kwargs)
         superseded_meanwhile()
-        return reason
+        return result
 
     monkeypatch.setattr(review_identification, "_publish", publish_then_supersede)
     _use_providers(monkeypatch, _RecordingProvider("stub", [_edition("Dune")]))

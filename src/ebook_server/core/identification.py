@@ -11,6 +11,7 @@ import time
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Protocol
@@ -313,15 +314,17 @@ class ProviderOutcome:
     """What one provider did during one search run."""
 
     provider_id: str
-    status: str  # "results" | "no_results" | "error" | "skipped"
+    # Results, misses, errors, skips, exhausted quota or unavailable quota accounting.
+    status: str
     result_count: int
     duration_seconds: float
     error: str = ""
     # The rows were reused from an identical earlier query (#220).
     cached: bool = False
+    reset_at: datetime | None = None
 
     def as_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "provider_id": self.provider_id,
             "status": self.status,
             "result_count": self.result_count,
@@ -329,6 +332,9 @@ class ProviderOutcome:
             "error": self.error,
             "cached": self.cached,
         }
+        if self.reset_at is not None:
+            result["reset_at"] = self.reset_at.isoformat()
+        return result
 
 
 @dataclass(frozen=True)
@@ -1293,7 +1299,7 @@ class OpenLibraryMetadataProvider:
     def _query_isbn(self, isbn: str) -> dict[str, Any] | None:
         url = f"https://openlibrary.org/isbn/{isbn}.json"
         try:
-            payload = self._get_json(url)
+            payload = self._get_json(url, allow_not_found=True)
         except HTTPError as exc:
             if exc.code == 404:  # unknown ISBN: a genuine miss, not a failure
                 return None
@@ -1382,7 +1388,15 @@ class OpenLibraryMetadataProvider:
         )
         return ProviderRequestError(reason)
 
-    def _get_json(self, url: str) -> Any:
+    def _get_json(self, url: str, *, allow_not_found: bool = False) -> Any:
+        return provider_runtime.quota_checkpointed_request(
+            url,
+            lambda: self._fetch_json(url, allow_not_found=allow_not_found),
+            encode=json.dumps,
+            decode=json.loads,
+        )
+
+    def _fetch_json(self, url: str, *, allow_not_found: bool) -> Any:
         user_agent = str(
             getattr(django_settings, "BOOK_SCANNER_METADATA_USER_AGENT", "") or DEFAULT_USER_AGENT
         )
@@ -1397,6 +1411,10 @@ class OpenLibraryMetadataProvider:
                         raise URLError(f"provider error {response.status}")
                     return json.loads(response.read().decode("utf-8"))
             except HTTPError as exc:
+                if allow_not_found and exc.code == 404:
+                    exc.close()
+                    return None
+                provider_runtime.inspect_quota_http_error(self.provider_id, exc)
                 if exc.code != 429 or attempt == 1:
                     raise
                 time.sleep(_retry_after_seconds(exc))
@@ -1469,14 +1487,16 @@ def resolve_candidates_with_report(
     signals: IdentificationInput,
     *,
     reuse_results: bool = True,
+    allow_early_exit: bool = True,
 ) -> tuple[list[IdentificationCandidate], list[ProviderOutcome]]:
     """Ranked candidates plus what every configured provider did.
 
     ``reuse_results=False`` (a reviewer's explicit search) never answers from earlier
     identical queries; the fresh result still refreshes the reuse cache.
 
-    A failing provider never aborts the run: it is reported as ``error`` with a
-    short reason, so a reviewer can tell "the provider was down" from "no match".
+    Provider failures are reported as ``error`` with a short reason. Exhausted
+    quotas and unavailable quota accounting either defer the caller or produce
+    a quota-specific outcome, according to the quota policy for the lookup.
 
     Cost (#220, G2): the providers run concurrently, each within a wall-clock budget
     (``provider_budget_seconds``); a provider whose circuit breaker is open after
@@ -1487,31 +1507,17 @@ def resolve_candidates_with_report(
     order, whatever order the providers finish in.
     """
     providers = _provider_instances()
-    results: dict[int, tuple[list[dict[str, Any]], ProviderOutcome]] = {}
-    active: list[tuple[int, MetadataProvider]] = []
-    for index, provider in enumerate(providers):
-        if provider_runtime.breaker_open(provider.provider_id):
-            logger.warning(
-                "metadata_provider_skipped",
-                provider_id=provider.provider_id,
-                reason="circuit_open",
-            )
-            results[index] = (
-                [],
-                ProviderOutcome(
-                    provider.provider_id, "error", 0, 0.0, PROVIDER_CIRCUIT_OPEN_REASON
-                ),
-            )
-        else:
-            active.append((index, provider))
-
-    if len(active) <= 1:
-        for index, provider in active:
-            results[index] = _query_provider_with_outcome(provider, signals, reuse_results)
+    if len(providers) <= 1:
+        ordered = [
+            _query_provider_with_outcome(provider, signals, reuse_results) for provider in providers
+        ]
     else:
-        results.update(_query_concurrently(active, signals, reuse_results))
+        results = _query_concurrently(
+            list(enumerate(providers)), signals, reuse_results, allow_early_exit=allow_early_exit
+        )
+        ordered = [results[index] for index in range(len(providers))]
 
-    ordered = [results[index] for index in range(len(providers))]
+    _preserve_or_clear_quota_resume(signals, ordered)
     normalized = _dedupe_candidates(
         [
             _normalize_candidate(outcome.provider_id, payload, signals)
@@ -1521,6 +1527,33 @@ def resolve_candidates_with_report(
     )
     outcomes = [outcome for _, outcome in ordered]
     return _apply_strong_match_rule(signals, _rank_candidates(signals, normalized)), outcomes
+
+
+def _preserve_or_clear_quota_resume(
+    signals: IdentificationInput,
+    results: list[tuple[list[dict[str, Any]], ProviderOutcome]],
+) -> None:
+    deferred = [
+        (outcome.reset_at, outcome.provider_id, outcome.status)
+        for _, outcome in results
+        if outcome.reset_at is not None
+        and provider_runtime.wait_for_provider_quota(outcome.provider_id)
+    ]
+    if deferred:
+        reset_at, provider_id, status = max(deferred)
+        for rows, outcome in results:
+            if outcome.status in {"results", "no_results"}:
+                key = _provider_cache_key(outcome.provider_id, signals)
+                provider_runtime.save_resumed_result(key, rows, reset_at)
+        error = (
+            provider_runtime.ProviderQuotaStateUnavailable
+            if status == "quota_unavailable"
+            else provider_runtime.ProviderQuotaExhausted
+        )
+        raise error(provider_id, reset_at)
+
+    for _, outcome in results:
+        provider_runtime.clear_quota_resume(_provider_cache_key(outcome.provider_id, signals))
 
 
 def provider_budget_seconds() -> float:
@@ -1541,11 +1574,13 @@ def _query_concurrently(
     active: list[tuple[int, MetadataProvider]],
     signals: IdentificationInput,
     reuse_results: bool = True,
+    *,
+    allow_early_exit: bool = True,
 ) -> dict[int, tuple[list[dict[str, Any]], ProviderOutcome]]:
     """Run ``active`` providers in threads within the budget; stop early when decisive."""
     results: dict[int, tuple[list[dict[str, Any]], ProviderOutcome]] = {}
     budget = provider_budget_seconds()
-    early_exit = bool(signals.isbns) and early_exit_enabled()
+    early_exit = allow_early_exit and bool(signals.isbns) and early_exit_enabled()
     started_at = perf_counter()
     executor = ThreadPoolExecutor(
         max_workers=min(len(active), MAX_CONCURRENT_PROVIDERS),
@@ -1570,7 +1605,14 @@ def _query_concurrently(
             done, pending = wait(pending, timeout=remaining, return_when=FIRST_COMPLETED)
             for future in done:
                 results[futures[future][0]] = future.result()
-            if pending and early_exit:
+            if (
+                pending
+                and early_exit
+                and not any(
+                    provider_runtime.requires_budgeted_provider(futures[future][1])
+                    for future in pending
+                )
+            ):
                 so_far = [
                     _normalize_candidate(outcome.provider_id, payload, signals)
                     for payloads, outcome in results.values()
@@ -1673,8 +1715,10 @@ def _query_provider_with_outcome(
     reuse_results: bool = True,
 ) -> tuple[list[dict[str, Any]], ProviderOutcome]:
     started_at = perf_counter()
-    cache_key = provider_runtime.query_key(provider.provider_id, _provider_query(signals))
-    cached_rows = provider_runtime.cached_result(cache_key) if reuse_results else None
+    cache_key = _provider_cache_key(provider.provider_id, signals)
+    cached_rows = provider_runtime.resumed_result(cache_key)
+    if cached_rows is None and reuse_results:
+        cached_rows = provider_runtime.cached_result(cache_key)
     if cached_rows is not None:
         logger.info(
             "metadata_provider_cached",
@@ -1689,7 +1733,19 @@ def _query_provider_with_outcome(
             cached=True,
         )
     try:
-        rows = _query_provider(provider, signals)
+        if provider_runtime.breaker_open(provider.provider_id):
+            # A known quota block takes precedence over the transient-failure breaker.
+            provider_runtime.check_request_budget(provider.provider_id)
+            logger.warning(
+                "metadata_provider_skipped", provider_id=provider.provider_id, reason="circuit_open"
+            )
+            return [], ProviderOutcome(
+                provider.provider_id, "error", 0, 0.0, PROVIDER_CIRCUIT_OPEN_REASON
+            )
+        with provider_runtime.quota_request_checkpoints(cache_key):
+            rows = _query_provider(provider, signals)
+    except provider_runtime.ProviderQuotaExhausted as exc:
+        return _quota_outcome(exc, perf_counter() - started_at)
     except Exception as exc:  # provider boundary: one provider must not abort intake
         duration = perf_counter() - started_at
         reason = describe_provider_error(exc)
@@ -1716,6 +1772,23 @@ def _query_provider_with_outcome(
     return rows, ProviderOutcome(
         provider.provider_id, "results" if rows else "no_results", len(rows), duration
     )
+
+
+def _quota_outcome(
+    exc: provider_runtime.ProviderQuotaExhausted, duration: float
+) -> tuple[list[dict[str, Any]], ProviderOutcome]:
+    status = (
+        "quota_unavailable"
+        if isinstance(exc, provider_runtime.ProviderQuotaStateUnavailable)
+        else "quota_exhausted"
+    )
+    return [], ProviderOutcome(
+        exc.provider_id, status, 0, duration, str(exc), reset_at=exc.reset_at
+    )
+
+
+def _provider_cache_key(provider_id: str, signals: IdentificationInput) -> str:
+    return provider_runtime.query_key(provider_id, _provider_query(signals))
 
 
 def _provider_query(signals: IdentificationInput) -> dict[str, Any]:

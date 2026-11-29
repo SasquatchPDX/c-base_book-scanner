@@ -16,7 +16,14 @@ from django.db.models.functions import Coalesce
 from . import intake
 from .models import ImportJob, ScanJob, SourceLocation
 
-_COUNT_KEYS = ("pending_files", "pending_bytes", "needs_review", "complete", "failed")
+_COUNT_KEYS = (
+    "pending_files",
+    "pending_bytes",
+    "waiting_for_quota",
+    "needs_review",
+    "complete",
+    "failed",
+)
 
 
 def _count_expressions(prefix: str = "") -> dict[str, Aggregate]:
@@ -30,6 +37,9 @@ def _count_expressions(prefix: str = "") -> dict[str, Aggregate]:
         "pending_files": Count(f"{prefix}id", filter=pending),
         "pending_bytes": Sum(
             Coalesce(f"{prefix}source_size", f"{prefix}size_bytes"), filter=pending
+        ),
+        "waiting_for_quota": Count(
+            f"{prefix}id", filter=Q(**{f"{prefix}state": ImportJob.State.WAITING_FOR_QUOTA})
         ),
         "needs_review": Count(
             f"{prefix}id", filter=Q(**{f"{prefix}state": ImportJob.State.LOW_CONFIDENCE})

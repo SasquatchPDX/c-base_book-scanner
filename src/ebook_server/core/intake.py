@@ -35,7 +35,7 @@ from django.db.models.functions import Coalesce
 from django.utils import timezone
 from pypdf import PdfReader
 
-from ebook_server.jobs import get_queue
+from ebook_server.jobs import ConfiguredQueue, get_queue, queue_is_async
 from ebook_server.storage import (
     LocalFilesystemStorage,
     StorageBackend,
@@ -49,6 +49,7 @@ from . import (
     genres,
     identification,
     metadata_search,
+    provider_runtime,
     referenced_files,
     source_layout,
 )
@@ -1364,6 +1365,7 @@ class ByteBudget:
 # the archive volume.
 PENDING_ARCHIVE_STATES = (
     ImportJob.State.DISCOVERED,
+    ImportJob.State.WAITING_FOR_QUOTA,
     ImportJob.State.HASHING,
     ImportJob.State.METADATA_EXTRACTION,
     ImportJob.State.SIGNAL_NORMALIZATION,
@@ -1483,6 +1485,7 @@ def discover_source_jobs_for_location(
             source_location=source_location,
             state__in=[
                 ImportJob.State.DISCOVERED,
+                ImportJob.State.WAITING_FOR_QUOTA,
                 ImportJob.State.HASHING,
                 ImportJob.State.METADATA_EXTRACTION,
                 ImportJob.State.SIGNAL_NORMALIZATION,
@@ -3363,10 +3366,14 @@ def claim_import_job(job: ImportJob) -> bool:
     token = uuid.uuid4().hex
     expires = now + import_lease_duration()
     max_retries = int(getattr(django_settings, "BOOK_SCANNER_QUEUE_RETRY_MAX", 0))
-    waiting = django_models.Q(state=ImportJob.State.DISCOVERED) | django_models.Q(
-        state=ImportJob.State.FAILED,
-        next_retry_at__isnull=False,
-        attempt_count__lte=max_retries,
+    waiting = (
+        django_models.Q(state=ImportJob.State.DISCOVERED)
+        | django_models.Q(state=ImportJob.State.WAITING_FOR_QUOTA, next_retry_at__lte=now)
+        | django_models.Q(
+            state=ImportJob.State.FAILED,
+            next_retry_at__isnull=False,
+            attempt_count__lte=max_retries,
+        )
     )
     unowned = django_models.Q(lease_owner="") | django_models.Q(lease_expires_at__lt=now)
     claimed = (
@@ -3525,11 +3532,11 @@ def process_import_job(job_id: str) -> None:
     if job.state == ImportJob.State.FAILED and not _failed_job_retry_due(job):
         return
     if (
-        job.state == ImportJob.State.DISCOVERED
+        job.state in {ImportJob.State.DISCOVERED, ImportJob.State.WAITING_FOR_QUOTA}
         and job.source_location is not None
         and job.source_location.is_paused
     ):
-        # Leave the job DISCOVERED; ingest_sources re-queues it after resume.
+        # Leave the job pending; ingest_sources restores the delivery after resume.
         logger.info("intake_skipped_paused_source", import_job_id=str(job.id))
         return
     loaded_state = job.state
@@ -3542,7 +3549,9 @@ def process_import_job(job_id: str) -> None:
         )
         return
     try:
-        _process_claimed_import_job(job)
+        _process_claimed_import_job(
+            job, resuming_quota_wait=loaded_state == ImportJob.State.WAITING_FOR_QUOTA
+        )
     except ImportCancelledError:
         # Keep CANCELLED; failing would schedule an RQ retry of a cancelled job.
         logger.info("intake_cancelled", import_job_id=str(job.id))
@@ -3554,7 +3563,7 @@ def process_import_job(job_id: str) -> None:
         _settle_multipart_part(job)
 
 
-def _process_claimed_import_job(job: ImportJob) -> None:
+def _process_claimed_import_job(job: ImportJob, *, resuming_quota_wait: bool = False) -> None:
     """Run intake for a job this worker has claimed (``job.lease_owner`` is set)."""
     from . import multipart
 
@@ -3562,12 +3571,20 @@ def _process_claimed_import_job(job: ImportJob) -> None:
     if not source_path.exists():
         job.last_error = "source file missing"
         job.state = ImportJob.State.FAILED
-        _save_job(job, update_fields=["state", "last_error", "updated_at"], release=True)
+        job.next_retry_at = None
+        _save_job(
+            job, update_fields=["state", "last_error", "next_retry_at", "updated_at"], release=True
+        )
         return
 
     try:
         # The claim was a bulk UPDATE; save once so HASHING is observable (post_save).
-        _save_job(job, update_fields=["state", "updated_at"])
+        if resuming_quota_wait:
+            job.next_retry_at = None
+            job.last_error = ""
+            _save_job(job, update_fields=["state", "next_retry_at", "last_error", "updated_at"])
+        else:
+            _save_job(job, update_fields=["state", "updated_at"])
         job.sha256 = compute_sha256(job.source_path)
         job.size_bytes = source_path.stat().st_size
         detected_format, mime_type = detect_format(job.original_filename, job.mime_type or None)
@@ -3676,7 +3693,12 @@ def _process_claimed_import_job(job: ImportJob) -> None:
         )
         job.state = ImportJob.State.EXTERNAL_IDENTIFICATION
         _save_job(job, update_fields=["state", "updated_at"])
-        candidates, provider_outcomes = identification.resolve_candidates_with_report(signals)
+        with provider_runtime.provider_quota_context(
+            interactive=job.source_type == ImportJob.SourceType.UPLOAD,
+            wait=None if queue_is_async() else False,
+            resume_key=f"import:{job.pk}",
+        ):
+            candidates, provider_outcomes = identification.resolve_candidates_with_report(signals)
         file_authors = identification.evidence_author_names(metadata)
         decision = decide_auto_accept(candidates, file_authors, file_evidence=signals)
         if decision.blocked_reason is not None:
@@ -3863,6 +3885,8 @@ def _process_claimed_import_job(job: ImportJob) -> None:
                     from_review=False,
                 )
             _propagate_book_to_siblings(job, book)
+    except provider_runtime.ProviderQuotaExhausted as exc:
+        _defer_import_for_quota(job, exc)
     except ImportLeaseLostError:
         raise
     except Exception as exc:  # pragma: no cover - failure path depends on input surface
@@ -3889,3 +3913,30 @@ def _process_claimed_import_job(job: ImportJob) -> None:
             error_recorded=True,
         )
         raise
+
+
+def schedule_quota_waiting_import(job: ImportJob) -> None:
+    """Schedule another delivery. The database lease and reset time gate that delivery."""
+    queue = get_queue()
+    if not isinstance(queue, ConfiguredQueue) or job.next_retry_at is None:
+        return
+    queue.enqueue_at(
+        max(job.next_retry_at, timezone.now()) + timedelta(seconds=1),
+        process_import_job,
+        str(job.pk),
+        job_id=f"import-quota-{job.pk}-{int(job.next_retry_at.timestamp())}",
+    )
+
+
+def _defer_import_for_quota(job: ImportJob, exc: provider_runtime.ProviderQuotaExhausted) -> None:
+    job.state = ImportJob.State.WAITING_FOR_QUOTA
+    job.next_retry_at = exc.reset_at
+    job.last_error = f"{exc.provider_id}: {exc}"
+    _save_job(
+        job, update_fields=["state", "next_retry_at", "last_error", "updated_at"], release=True
+    )
+    try:
+        schedule_quota_waiting_import(job)
+    except Exception:
+        # The waiting row survives Redis interruptions and can be rescheduled by recovery.
+        logger.exception("intake_quota_schedule_failed", import_job_id=str(job.pk))

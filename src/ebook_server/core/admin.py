@@ -8,7 +8,9 @@ from django.contrib import admin, messages
 from django.db.models import QuerySet
 from django.http import HttpRequest
 
-from . import genres, scanner_opf
+from ebook_server.jobs import enqueue
+
+from . import bulk_identification, genres, scanner_opf
 from .models import (
     AppUserProfile,
     Author,
@@ -641,6 +643,20 @@ class ReviewTaskAdmin(admin.ModelAdmin[ReviewTask]):
     )
     list_filter = ("task_type", "state", "decision")
     search_fields = ("source_filename", "embedded_metadata")
+    actions = ("reidentify_incomplete_reviews",)
+
+    @admin.action(
+        permissions=["change"],
+        description="Re-run incomplete provider searches for selected reviews",
+    )
+    def reidentify_incomplete_reviews(
+        self, request: HttpRequest, queryset: QuerySet[ReviewTask]
+    ) -> None:
+        task_ids = list(queryset.values_list("pk", flat=True))
+        enqueue(bulk_identification.reidentify_selected_reviews, task_ids)
+        self.message_user(
+            request, f"Submitted {len(task_ids)} review(s) for bulk re-identification."
+        )
 
 
 @admin.register(ScanTodo)

@@ -35,6 +35,11 @@ from .identification import (
     _isbn10_to_isbn13,
     _normalize_identifier,
 )
+from .provider_runtime import (
+    block_on_quota_response,
+    inspect_quota_http_error,
+    quota_checkpointed_request,
+)
 from .rate_limit import throttle_provider
 
 logger = structlog.get_logger(__name__)
@@ -294,6 +299,14 @@ class HardcoverMetadataProvider:
 
     def _graphql(self, query: str, variables: dict[str, Any], *, operation: str) -> dict[str, Any]:
         body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+        return quota_checkpointed_request(
+            body,
+            lambda: self._graphql_uncached(body, operation=operation),
+            encode=json.dumps,
+            decode=json.loads,
+        )
+
+    def _graphql_uncached(self, body: bytes, *, operation: str) -> dict[str, Any]:
         for attempt in range(2):
             throttle_hook(self.provider_id)
             outcome = self._send(body)
@@ -369,11 +382,20 @@ class HardcoverMetadataProvider:
                 retry_after = _parse_retry_after(getattr(response, "headers", None))
         except HTTPError as exc:
             status = exc.code
+            inspect_quota_http_error(self.provider_id, exc)
             retry_after = _parse_retry_after(exc.headers)
             exc.close()
             return _HttpOutcome(status=status, body=b"", retry_after=retry_after)
         except (URLError, OSError, ValueError) as exc:
             return _HttpOutcome(status=0, body=b"", retry_after=None, error=type(exc).__name__)
+        if status == 429:
+            headers = getattr(response, "headers", None)
+            block_on_quota_response(
+                self.provider_id,
+                status,
+                headers.get("Retry-After") if headers else None,
+                payload[:8192],
+            )
         if len(payload) > MAX_RESPONSE_BYTES:
             return _HttpOutcome(
                 status=status, body=b"", retry_after=None, error="response too large"

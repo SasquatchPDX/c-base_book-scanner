@@ -142,7 +142,7 @@ def test_author_lookups_are_bounded_and_failures_tolerated() -> None:
 
 def test_rate_limit_honours_bounded_retry_after_and_generic_user_agent() -> None:
     headers = Message()
-    headers["Retry-After"] = "9999"
+    headers["Retry-After"] = "20"
     calls: list[str] = []
     slept: list[float] = []
 

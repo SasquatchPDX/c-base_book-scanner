@@ -29,7 +29,9 @@ from ebook_server.storage import (
     probe_storage_writable,
 )
 
+from .identification import _provider_instances
 from .metrics import PersistentStateCollector
+from .provider_runtime import provider_budget_status
 
 
 @require_GET
@@ -138,6 +140,13 @@ def health(request: HttpRequest) -> JsonResponse:
 def readiness(request: HttpRequest) -> JsonResponse:
     dependencies = _status_payload()
     any_down = any(item["status"] == "down" for item in dependencies)
-    if any_down:
-        return JsonResponse({"status": "not_ready", "dependencies": dependencies}, status=503)
-    return JsonResponse({"status": "ready", "dependencies": dependencies})
+    return JsonResponse(
+        {
+            "status": "not_ready" if any_down else "ready",
+            "dependencies": dependencies,
+            "metadata_provider_budgets": provider_budget_status(
+                provider.provider_id for provider in _provider_instances()
+            ),
+        },
+        status=503 if any_down else 200,
+    )

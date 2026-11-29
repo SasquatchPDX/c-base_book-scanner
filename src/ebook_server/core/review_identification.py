@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from datetime import datetime
 from typing import Any
 
@@ -11,9 +12,9 @@ from django.db import transaction
 from django.utils import timezone
 from rq import get_current_job
 
-from ebook_server.jobs import get_queue, metadata_queue_name
+from ebook_server.jobs import get_queue, metadata_queue_name, queue_is_async
 
-from . import identification, intake, metadata_search, review_accept
+from . import genres, identification, intake, metadata_search, provider_runtime, review_accept
 from .models import ImportJob, MetadataSearch, ProcessingJob, ReviewTask
 
 logger = structlog.get_logger(__name__)
@@ -39,6 +40,8 @@ def job_payload(job: ProcessingJob) -> dict[str, Any]:
         "search_id": details.get("search_id"),
         "attempt_count": details.get("attempt_count", 0),
         "error": details.get("error", ""),
+        "quota_provider": details.get("quota_provider"),
+        "quota_resume_at": details.get("quota_resume_at"),
         "scheduled_at": job.scheduled_at.isoformat(),
         "started_at": job.started_at.isoformat() if job.started_at else None,
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
@@ -92,6 +95,7 @@ def request_review_identification(
     review_task: ReviewTask,
     requested_by_user_id: int | None,
     terms: dict[str, Any] | None = None,
+    bulk: bool = False,
 ) -> ProcessingJob:
     """Queue a repeat provider search with ``terms`` (default: the task's saved terms).
 
@@ -108,7 +112,18 @@ def request_review_identification(
     with transaction.atomic():
         task = ReviewTask.objects.select_for_update().get(pk=review_task.pk)
         source = ImportJob.objects.select_for_update().get(pk=task.import_job_id)
-        search_terms = terms if terms is not None else metadata_search.task_terms(task)
+        if task.state in {ReviewTask.State.RESOLVED, ReviewTask.State.CANCELLED} or (
+            bulk
+            and (
+                source.state != ImportJob.State.LOW_CONFIDENCE
+                or source.lease_owner
+                or source.storage_location_id is None
+            )
+        ):
+            raise ReviewIdentificationError("review task is already closed or unavailable")
+        search_terms = (
+            {} if bulk else (terms if terms is not None else metadata_search.task_terms(task))
+        )
         active = (
             ProcessingJob.objects.select_for_update()
             .filter(
@@ -119,7 +134,7 @@ def request_review_identification(
             .order_by("-scheduled_at")
             .first()
         )
-        reused = metadata_search.reuse_or_replace_active_job(active, search_terms)
+        reused = metadata_search.reuse_or_replace_active_job(active, search_terms, bulk=bulk)
         if reused is not None:
             metadata_search.make_current(source, reused)
             return reused
@@ -133,12 +148,13 @@ def request_review_identification(
                 "candidate_count": 0,
                 "attempt_count": 0,
                 "error": "",
+                "bulk": bulk,
             },
         )
         metadata_search.make_current(source, processing_job)
 
     try:
-        queue = get_queue(metadata_queue_name())
+        queue = get_queue(None if bulk else metadata_queue_name())
         if queue is None:
             process_review_identification_job(str(processing_job.job_id))
         else:
@@ -149,14 +165,15 @@ def request_review_identification(
                 job_id=metadata_search.rq_job_id(processing_job),
             )
     except Exception as exc:
-        processing_job.refresh_from_db()
-        details = _details(processing_job)
+        dispatch_failed = metadata_search.record_dispatch_failure(processing_job, exc)
         if processing_job.state != ProcessingJob.JobState.FAILED:
-            processing_job.state = ProcessingJob.JobState.FAILED
-            processing_job.finished_at = timezone.now()
-            processing_job.details = {**details, "error": f"queue dispatch failed: {exc}"}
-            processing_job.save(update_fields=["state", "finished_at", "details"])
-        ReviewTask.objects.filter(pk=review_task.pk).update(state=ReviewTask.State.OPEN)
+            return processing_job
+        if dispatch_failed and not bulk:
+            ReviewTask.objects.filter(
+                pk=review_task.pk, import_job__current_search_job_id=processing_job.job_id
+            ).exclude(state__in=[ReviewTask.State.RESOLVED, ReviewTask.State.CANCELLED]).update(
+                state=ReviewTask.State.OPEN
+            )
         raise ReviewIdentificationError(str(processing_job.details.get("error") or exc)) from exc
     processing_job.refresh_from_db()
     return processing_job
@@ -199,7 +216,11 @@ def process_review_identification_job(job_id: str, *, raise_on_error: bool = Fal
                 processing_job_id=str(processing_job.job_id),
             )
         attempt_count = metadata_search.attempt_of(processing_job) + 1
-        details = {**details, "attempt_count": attempt_count, "error": ""}
+        details = {
+            **metadata_search.clear_quota_wait(details),
+            "attempt_count": attempt_count,
+            "error": "",
+        }
         processing_job.state = ProcessingJob.JobState.RUNNING
         processing_job.started_at = timezone.now()
         processing_job.finished_at = None
@@ -224,11 +245,28 @@ def process_review_identification_job(job_id: str, *, raise_on_error: bool = Fal
             signals = metadata_search.isbn_signals(str(terms["isbn"]))
         else:
             signals = _review_signals(task, import_job, terms)
-        # A reviewer asked for this search: always ask the providers afresh (#220).
-        candidates, outcomes = identification.resolve_candidates_with_report(
-            signals, reuse_results=False
-        )
-        discard_reason = _publish(
+        bulk = bool(details.get("bulk"))
+        try:
+            with provider_runtime.provider_quota_context(
+                interactive=not bulk,
+                wait=bulk and queue_is_async(),
+                resume_key=f"review:{processing_job.pk}" if bulk else None,
+            ):
+                if bulk:
+                    candidates, outcomes = identification.resolve_candidates_with_report(
+                        signals, allow_early_exit=False
+                    )
+                else:
+                    # A reviewer asked for this search: ask the providers afresh (#220).
+                    candidates, outcomes = identification.resolve_candidates_with_report(
+                        signals, reuse_results=False
+                    )
+        except provider_runtime.ProviderQuotaExhausted as exc:
+            metadata_search.defer_for_quota(
+                import_job, processing_job, attempt_count, process_review_identification_job, exc
+            )
+            return
+        discard_reason, auto_accepted = _publish(
             processing_job=processing_job,
             task=task,
             import_job=import_job,
@@ -240,8 +278,7 @@ def process_review_identification_job(job_id: str, *, raise_on_error: bool = Fal
             started_at=search_started_at,
             mode=mode,
         )
-        auto_accepted = None
-        if not discard_reason and mode == "isbn":
+        if not discard_reason and not bulk and mode == "isbn":
             auto_accepted = _auto_accept_isbn_match(
                 processing_job=processing_job,
                 task=task,
@@ -308,11 +345,15 @@ def _publish(
     candidates: list[identification.IdentificationCandidate],
     started_at: datetime,
     mode: str,
-) -> str:
-    """Store the run; make it current only if still allowed. Returns the discard reason."""
-    with transaction.atomic():
-        # Same lock order as request_review_identification: task, import, job.
-        locked_task = ReviewTask.objects.select_for_update().get(pk=task.pk)
+) -> tuple[str, int | None]:
+    """Publish this run and any bulk acceptance in one transaction."""
+    bulk = bool(details.get("bulk"))
+    sibling_lock = intake._sibling_group_lock(import_job) if bulk else nullcontext()
+    with transaction.atomic(), sibling_lock:
+        # Bulk also takes the source lock used by intake's sibling propagation.
+        # A manual decision may already hold the task and be waiting on that
+        # source lock, so let an RQ retry handle contention.
+        locked_task = ReviewTask.objects.select_for_update(nowait=bulk).get(pk=task.pk)
         locked_import = ImportJob.objects.select_for_update().get(pk=import_job.pk)
         locked_job = ProcessingJob.objects.select_for_update().get(pk=processing_job.pk)
         review_closed = (
@@ -348,14 +389,15 @@ def _publish(
             metadata_search.finish_discarded_job(
                 locked_job, attempt=attempt_count, reason=reason, search_id=search.id
             )
-            return reason
+            return reason, None
         update_fields = ["state", "selected_candidate_id", "decision_payload", "updated_at"]
         if candidates:
             # An empty run keeps the earlier candidates current, and their snapshot.
             locked_task.provider_snapshot = metadata_search.snapshot(candidates)
             update_fields.append("provider_snapshot")
-        locked_task.state = ReviewTask.State.OPEN
-        locked_task.selected_candidate = None
+        if not bulk:
+            locked_task.state = ReviewTask.State.OPEN
+            locked_task.selected_candidate = None
         locked_task.decision_payload = {
             **(
                 locked_task.decision_payload
@@ -369,6 +411,13 @@ def _publish(
         locked_task.save(update_fields=update_fields)
         locked_import.state = ImportJob.State.LOW_CONFIDENCE
         locked_import.save(update_fields=["state", "updated_at"])
+        auto_accepted = (
+            _auto_accept_bulk_match(
+                search, locked_task, locked_import, candidates, outcomes, signals
+            )
+            if bulk
+            else None
+        )
         locked_job.state = ProcessingJob.JobState.SUCCESS
         locked_job.finished_at = timezone.now()
         locked_job.details = {
@@ -381,7 +430,74 @@ def _publish(
         locked_job.save(update_fields=["state", "finished_at", "details"])
         processing_job.state = locked_job.state
         processing_job.details = locked_job.details
-    return ""
+    return "", auto_accepted
+
+
+def _auto_accept_bulk_match(
+    search: MetadataSearch,
+    task: ReviewTask,
+    source: ImportJob,
+    candidates: list[identification.IdentificationCandidate],
+    outcomes: list[identification.ProviderOutcome],
+    signals: identification.IdentificationInput,
+) -> int | None:
+    """Use the intake decision, then link the already archived original."""
+    if (
+        task.state != ReviewTask.State.OPEN
+        or not source.storage_identifier
+        or not outcomes
+        or any(row.status not in {"results", "no_results"} for row in outcomes)
+    ):
+        return None
+    evidence = source.evidence if isinstance(source.evidence, dict) else {}
+    if intake.sidecar_conflicts_in(evidence):
+        return None
+    authors = identification.evidence_author_names(evidence)
+    choice = intake.decide_auto_accept(candidates, authors, file_evidence=signals).candidate
+    if choice is None:
+        return None
+    sibling = intake._resolved_sibling(source)
+    book = None
+    if sibling is not None and sibling.book is not None:
+        assessment = intake._assess_sibling_book(
+            signals=signals,
+            sibling=sibling,
+            book=sibling.book,
+            top_candidate=candidates[0],
+            file_authors=authors,
+        )
+        if not assessment.accepted:
+            return None
+        book = sibling.book
+    if book is None:
+        book = intake._provision_book_from_metadata(
+            candidate=choice, fallback_title=choice.title, extra_metadata=evidence
+        )
+        genres.assign_automatic(
+            book,
+            provider_subjects=choice.subjects,
+            embedded_subjects=genres.embedded_subjects(evidence),
+        )
+    selected = search.candidates.filter(
+        provider_id=choice.provider_id, provider_ref=choice.provider_ref
+    ).first()
+    intake.resolve_import_with_review_data(
+        job=source,
+        review_task=task,
+        book=book,
+        selected_candidate=selected,
+        decision=ReviewTask.Decision.ACCEPT_CANDIDATE,
+        decision_notes="Accepted by intake rules after bulk re-identification",
+        decision_payload={
+            **task.decision_payload,
+            "resolution_source": "bulk_reidentification",
+        },
+        # Other reviews can hold their own task locks while waiting on this
+        # source. They check the sibling's Book when their turn comes.
+        propagate_to_siblings=False,
+        inline_cover_fallback=False,
+    )
+    return selected.pk if selected is not None else None
 
 
 def _auto_accept_isbn_match(
@@ -478,6 +594,7 @@ def _record_job_failure(
             locked_task is not None
             and locked_task.state not in {ReviewTask.State.RESOLVED, ReviewTask.State.CANCELLED}
             and not retry_pending
+            and not details.get("bulk")
         ):
             locked_task.state = ReviewTask.State.OPEN
             locked_task.save(update_fields=["state", "updated_at"])

@@ -21,6 +21,8 @@ from typing import Any, Protocol
 import structlog
 from django.conf import settings as django_settings
 
+from .provider_runtime import check_request_budget
+
 logger = structlog.get_logger(__name__)
 
 DEFAULT_REQUESTS_PER_SECOND = 1.0
@@ -139,10 +141,13 @@ def _build_limiter() -> RateLimiter:
         ),
     )
     redis_url = getattr(django_settings, "BOOK_SCANNER_QUEUE_URL", None)
-    if redis_url:
+    if redis_url and not redis_url.startswith("inline://"):
         from redis import Redis
 
-        return RedisRateLimiter(Redis.from_url(redis_url), max_wait=max_wait)
+        return RedisRateLimiter(
+            Redis.from_url(redis_url, socket_connect_timeout=2, socket_timeout=2),
+            max_wait=max_wait,
+        )
     return LocalRateLimiter(max_wait=max_wait)
 
 
@@ -180,14 +185,17 @@ def provider_requests_per_second(provider_id: str) -> float:
 
 
 def throttle_provider(provider_id: str) -> float:
-    """Wait for ``provider_id``'s next request slot; call before every outbound request.
+    """Wait for ``provider_id``'s next request slot and charge its request budget.
 
     Raises ``RateLimitWaitExceeded`` (an ``OSError``) when the slot is further away than
-    ``BOOK_SCANNER_METADATA_RATE_LIMIT_MAX_WAIT_SECONDS``.
+    ``BOOK_SCANNER_METADATA_RATE_LIMIT_MAX_WAIT_SECONDS``. Exhausted quota raises
+    ``ProviderQuotaExhausted`` without waiting.
     """
     requests_per_second = provider_requests_per_second(provider_id)
     if requests_per_second <= 0:
+        check_request_budget(provider_id, consume=True)
         return 0.0
+    check_request_budget(provider_id)
     try:
         waited = get_rate_limiter().acquire(
             f"metadata:{provider_id}",
@@ -196,6 +204,7 @@ def throttle_provider(provider_id: str) -> float:
     except RateLimitWaitExceeded:
         logger.warning("metadata_provider_rate_limit_wait_exceeded", provider_id=provider_id)
         raise
+    check_request_budget(provider_id, consume=True)
     if waited > 0:
         logger.debug(
             "metadata_provider_throttled",

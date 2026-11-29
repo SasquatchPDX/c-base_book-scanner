@@ -95,6 +95,7 @@ class Command(BaseCommand):
                         f"source {row['source_location_id']} ({row['name']}, "
                         f"{row['transfer_mode']}): pending={row['pending_files']} "
                         f"pending_bytes={row['pending_bytes']} "
+                        f"waiting_for_quota={row['waiting_for_quota']} "
                         f"needs_review={row['needs_review']} complete={row['complete']} "
                         f"failed={row['failed']}",
                     )
@@ -226,7 +227,7 @@ class Command(BaseCommand):
         requeue_orphans = pending_rq_ids is not None or not queue_is_async()
         if not requeue_orphans:
             self.stdout.write(
-                "warning: cannot inspect the RQ queue; DISCOVERED jobs are not re-queued",
+                "warning: cannot inspect the RQ queue; pending imports are not re-queued",
             )
         created_job_ids: list[str] = []
         requeued_job_ids: list[str] = []
@@ -287,22 +288,29 @@ class Command(BaseCommand):
         location: SourceLocation,
         pending_rq_ids: set[str] | None,
     ) -> list[str]:
-        """Re-queue DISCOVERED jobs that no longer have an RQ job.
+        """Restore pending deliveries for discovered and quota-waiting imports.
 
         They are left behind when the queue is emptied, Redis is flushed, or a job was
         skipped while its source was paused. With no RQ queue (inline or none
-        configured) nothing waits in a queue, so every DISCOVERED job is an orphan.
+        configured) nothing waits in a queue, so every ready job is an orphan.
         ``process_import_job`` takes an exclusive ownership lease before doing any
         work, so a job that ends up queued twice is still processed once.
         """
         requeued: list[str] = []
         orphans = ImportJob.objects.filter(
             source_location=location,
-            state=ImportJob.State.DISCOVERED,
+            state__in=[ImportJob.State.DISCOVERED, ImportJob.State.WAITING_FOR_QUOTA],
         ).order_by("created_at")
         for job in orphans:
             if pending_rq_ids is not None and str(job.id) in pending_rq_ids:
                 continue
-            enqueue(intake.process_import_job, str(job.id))
+            if job.state == ImportJob.State.WAITING_FOR_QUOTA and (
+                job.next_retry_at is not None and job.next_retry_at > timezone.now()
+            ):
+                if pending_rq_ids is None:
+                    continue
+                intake.schedule_quota_waiting_import(job)
+            else:
+                enqueue(intake.process_import_job, str(job.id))
             requeued.append(str(job.id))
         return requeued
