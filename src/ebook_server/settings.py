@@ -17,6 +17,8 @@ import structlog
 from pydantic import Field, PositiveInt, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .core.provider_runtime import ProviderBudget
+
 BASE_DIR = Path(__file__).resolve().parent.parent
 django_stubs_ext.monkeypatch()
 
@@ -138,6 +140,7 @@ class Settings(BaseSettings):
     metadata_rate_limits: dict[str, float] = {"openlibrary": 1.0}
     metadata_rate_limit_default: float = 1.0
     metadata_rate_limit_max_wait_seconds: float = 60.0
+    metadata_provider_budgets: dict[str, ProviderBudget] = {}
     # Provider lookup costs (#220, docs/intake-evaluation.md): wall-clock budget per
     # provider, circuit breaker after repeated failures, reuse of identical queries
     # (0 disables), and stopping early once a provider confirms the source ISBN.
@@ -451,6 +454,7 @@ BOOK_SCANNER_METADATA_USER_AGENT = (
 BOOK_SCANNER_METADATA_RATE_LIMITS = settings.metadata_rate_limits
 BOOK_SCANNER_METADATA_RATE_LIMIT_DEFAULT = settings.metadata_rate_limit_default
 BOOK_SCANNER_METADATA_RATE_LIMIT_MAX_WAIT_SECONDS = settings.metadata_rate_limit_max_wait_seconds
+BOOK_SCANNER_METADATA_PROVIDER_BUDGETS = settings.metadata_provider_budgets
 BOOK_SCANNER_METADATA_PROVIDER_TIMEOUT_SECONDS = settings.metadata_provider_timeout_seconds
 BOOK_SCANNER_METADATA_PROVIDER_BREAKER_FAILURES = settings.metadata_provider_breaker_failures
 BOOK_SCANNER_METADATA_PROVIDER_BREAKER_COOLDOWN_SECONDS = (

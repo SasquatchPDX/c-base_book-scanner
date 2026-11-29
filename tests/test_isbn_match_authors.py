@@ -40,7 +40,7 @@ class _FakeOpenLibrary(identification.OpenLibraryMetadataProvider):
         self.responses = responses
         self.requested: list[str] = []
 
-    def _get_json(self, url: str) -> Any:
+    def _get_json(self, url: str, *, allow_not_found: bool = False) -> Any:
         self.requested.append(url)
         if url not in self.responses:
             raise OSError("unexpected url")

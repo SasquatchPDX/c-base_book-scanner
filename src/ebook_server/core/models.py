@@ -1853,6 +1853,7 @@ class ImportJob(models.Model):
         METADATA_EXTRACTION = "metadata_extraction", "Metadata extraction"
         SIGNAL_NORMALIZATION = "signal_normalization", "Signal normalization"
         EXTERNAL_IDENTIFICATION = "external_identification", "External identification"
+        WAITING_FOR_QUOTA = "waiting_for_quota", "Waiting for provider quota"
         MATCHED = "matched", "Matched"
         LOW_CONFIDENCE = "low_confidence", "Low confidence"
         ARCHIVING = "archiving", "Archiving"
@@ -1993,6 +1994,8 @@ class MetadataSearch(models.Model):
         "results": "Results",
         "no_results": "No results",
         "error": "Error",
+        "quota_exhausted": "Quota exhausted",
+        "quota_unavailable": "Quota accounting unavailable",
         # Not queried to the end: another provider already returned a decisive match.
         "skipped": "Not needed",
     }

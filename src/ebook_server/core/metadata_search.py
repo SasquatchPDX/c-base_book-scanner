@@ -29,10 +29,20 @@ from django.db import models as django_models
 from django.db import transaction
 from django.db.models import Prefetch, QuerySet
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
+from redis.exceptions import RedisError
+from rq.exceptions import NoSuchJobError
+from rq.job import Job, JobStatus
 
-from ebook_server.jobs import get_queue, is_stale_running, stale_after, tunable_setting
+from ebook_server.jobs import (
+    ConfiguredQueue,
+    get_queue,
+    is_stale_running,
+    stale_after,
+    tunable_setting,
+)
 
-from . import identification
+from . import identification, provider_runtime
 from .models import (
     ImportJob,
     MetadataCandidate,
@@ -61,6 +71,73 @@ logger = structlog.get_logger(__name__)
 
 class SearchInProgressError(RuntimeError):
     """A search with other terms is already running for this review."""
+
+
+def quota_resume_at(job: ProcessingJob) -> datetime | None:
+    details = job.details if isinstance(job.details, dict) else {}
+    value = details.get("quota_resume_at")
+    return parse_datetime(value) if isinstance(value, str) else None
+
+
+def defer_for_quota(
+    source: ImportJob | ScanJob,
+    job: ProcessingJob,
+    attempt: int,
+    worker: Any,
+    exc: provider_runtime.ProviderQuotaExhausted,
+) -> None:
+    """Schedule a replacement RQ delivery and leave the same fenced search queued."""
+    queue = get_queue()
+    if not isinstance(queue, ConfiguredQueue):
+        raise RuntimeError("waiting for provider quota requires an RQ scheduler") from exc
+    with transaction.atomic():
+        locked_source = type(source).objects.select_for_update().get(pk=source.pk)
+        locked_job = ProcessingJob.objects.select_for_update().get(pk=job.pk)
+        if not owns_job(locked_job, attempt):
+            return
+        if locked_source.current_search_job_id != locked_job.job_id:
+            refuse_superseded_job(locked_job)
+            return
+        # RQ stores the schedule at second precision. Deliver after the reset even
+        # when a provider supplied a timestamp with subsecond precision.
+        when = max(exc.reset_at, timezone.now()) + timedelta(seconds=1)
+        details = dict(locked_job.details)
+        details.update(
+            quota_provider=exc.provider_id,
+            quota_wait_reason=str(exc),
+            quota_resume_at=exc.reset_at.isoformat(),
+            quota_rq_job_id=f"metadata-search-{job.job_id}-quota-{attempt}",
+        )
+        queue.enqueue_at(
+            when, worker, str(job.job_id), raise_on_error=True, job_id=details["quota_rq_job_id"]
+        )
+        locked_job.details = details
+        locked_job.state = ProcessingJob.JobState.QUEUED
+        locked_job.started_at = None
+        locked_job.save(update_fields=["details", "state", "started_at"])
+
+
+def clear_quota_wait(details: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in details.items()
+        if key not in {"quota_provider", "quota_resume_at", "quota_wait_reason"}
+    }
+
+
+def record_dispatch_failure(job: ProcessingJob, exc: Exception) -> bool:
+    """Record an enqueue error only if a worker has never claimed this search."""
+    updated = ProcessingJob.objects.filter(
+        pk=job.pk,
+        state=ProcessingJob.JobState.QUEUED,
+        details__attempt_count=0,
+    ).update(
+        state=ProcessingJob.JobState.FAILED,
+        finished_at=timezone.now(),
+        details={**job.details, "error": f"queue dispatch failed: {exc}"},
+    )
+    job.refresh_from_db()
+    return bool(updated)
 
 
 # --------------------------------------------------------------------------- terms
@@ -565,7 +642,26 @@ def is_stale_search_job(job: ProcessingJob, *, now: datetime | None = None) -> b
         limit = min(search_stale_after(), stale_after(job.job_type))
         return current - started > limit
     if job.state == ProcessingJob.JobState.QUEUED:
-        return current - job.scheduled_at > stale_after(job.job_type)
+        if current - (quota_resume_at(job) or job.scheduled_at) <= stale_after(job.job_type):
+            return False
+        if not isinstance(job.details, dict) or not job.details.get("bulk"):
+            return True
+        queue = get_queue()
+        if not isinstance(queue, ConfiguredQueue):
+            return True
+        # A low-priority delivery can wait longer than the normal search window.
+        try:
+            rq_job = Job.fetch(rq_job_id(job), connection=queue.queue.connection)
+            return rq_job.get_status() not in {
+                JobStatus.QUEUED,
+                JobStatus.SCHEDULED,
+                JobStatus.DEFERRED,
+                JobStatus.STARTED,
+            }
+        except NoSuchJobError:
+            return True
+        except RedisError:
+            return False
     return False
 
 
@@ -603,7 +699,8 @@ def abandon_stale_job(job: ProcessingJob) -> None:
 
 def rq_job_id(job: ProcessingJob) -> str:
     """Deterministic queue-entry id, so a superseded entry can be cancelled."""
-    return f"metadata-search-{job.job_id}"
+    details = job.details if isinstance(job.details, dict) else {}
+    return str(details.get("quota_rq_job_id") or f"metadata-search-{job.job_id}")
 
 
 def cancel_queue_entry(job: ProcessingJob) -> None:
@@ -613,8 +710,6 @@ def cancel_queue_entry(job: ProcessingJob) -> None:
         rq_queue = getattr(queue, "queue", None)
         if rq_queue is None:
             return
-        from rq.job import Job
-
         Job.fetch(rq_job_id(job), connection=rq_queue.connection).cancel()
     except Exception as exc:  # already gone, running, or Redis unavailable
         logger.info(
@@ -653,6 +748,9 @@ def start_refusal(job: ProcessingJob, current_search_job_id: Any) -> str | None:
         return f"job is {job.state}"
     if current_search_job_id != job.job_id:
         return SUPERSEDED_REASON
+    resume_at = quota_resume_at(job)
+    if resume_at is not None and timezone.now() < resume_at:
+        return "waiting for provider quota"
     return None
 
 
@@ -716,6 +814,8 @@ def finish_discarded_job(job: ProcessingJob, *, attempt: int, reason: str, searc
 def reuse_or_replace_active_job(
     active: ProcessingJob | None,
     terms: dict[str, Any],
+    *,
+    bulk: bool = False,
 ) -> ProcessingJob | None:
     """Decide what to do with an existing queued/running job (row must be locked).
 
@@ -729,6 +829,13 @@ def reuse_or_replace_active_job(
         abandon_stale_job(active)
         return None
     details = dict(active.details) if isinstance(active.details, dict) else {}
+    if bulk:
+        return active
+    if details.get("bulk"):
+        # Interactive searches use a higher priority queue and may use the reserve.
+        refuse_superseded_job(active)
+        transaction.on_commit(lambda: cancel_queue_entry(active))
+        return None
     if details.get("terms") == terms:
         return active
     if active.state == ProcessingJob.JobState.QUEUED:
@@ -748,6 +855,9 @@ def summary(search: MetadataSearch) -> str:
     parts = [f"{count} candidate{'s' if count != 1 else ''}"]
     for row in search.provider_errors:
         parts.append(f"{row.get('provider_id')}: error ({row.get('error')})")
+    for row in search.provider_rows:
+        if row.get("status") in {"quota_exhausted", "quota_unavailable"}:
+            parts.append(f"{row.get('provider_id')}: {row.get('error')}")
     return "; ".join(parts)
 
 

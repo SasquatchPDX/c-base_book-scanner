@@ -30,6 +30,7 @@ from .models import (
     ScanJob,
     ScanTailorStageState,
 )
+from .provider_runtime import provider_budget_status
 
 JOB_DURATION_BUCKETS: tuple[float, ...] = (1, 5, 15, 60, 300, 900, 1800, 3600)
 CONFIDENCE_BUCKETS: tuple[float, ...] = (0.25, 0.5, 0.55, 0.7, 0.86, 0.95, 1.0)
@@ -72,6 +73,16 @@ class PersistentStateCollector:
     """Collect bounded-cardinality metrics visible across web and worker processes."""
 
     def collect(self) -> Iterator[GaugeMetricFamily | CounterMetricFamily]:
+        provider_budget = GaugeMetricFamily(
+            "ebook_server_metadata_provider_budget_remaining",
+            "Remaining metadata provider requests in the current budget window.",
+            labels=["provider"],
+        )
+        for provider, budget in provider_budget_status().items():
+            remaining = budget["remaining"]
+            if remaining is not None:
+                provider_budget.add_metric([provider], remaining)
+        yield provider_budget
         rejected = CounterMetricFamily(
             "ebook_server_throttled_requests",
             "Requests rejected by admission limits.",

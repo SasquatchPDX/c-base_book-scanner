@@ -13,9 +13,11 @@ Based on the providers proposed in #2 by ij0n.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from typing import Any
+from urllib.error import HTTPError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
@@ -31,6 +33,7 @@ from .identification import (
     _normalize_identifier,
     describe_provider_error,
 )
+from .provider_runtime import inspect_quota_http_error, quota_checkpointed_request
 from .rate_limit import throttle_provider
 from .source_layout import normalize_person_name
 
@@ -56,6 +59,15 @@ def _isbn_lists(values: list[str]) -> tuple[list[str], list[str]]:
 
 
 def _fetch(provider_id: str, url: str, operation: str) -> bytes:
+    return quota_checkpointed_request(
+        url,
+        lambda: _fetch_uncached(provider_id, url, operation),
+        encode=lambda body: base64.b64encode(body).decode("ascii"),
+        decode=base64.b64decode,
+    )
+
+
+def _fetch_uncached(provider_id: str, url: str, operation: str) -> bytes:
     """GET ``url`` with pacing, timeout and size cap; failures become ProviderRequestError."""
     user_agent = str(
         getattr(django_settings, "BOOK_SCANNER_METADATA_USER_AGENT", "") or DEFAULT_USER_AGENT
@@ -66,6 +78,8 @@ def _fetch(provider_id: str, url: str, operation: str) -> bytes:
         with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:
             body = response.read(MAX_RESPONSE_BYTES + 1)
     except (OSError, ValueError) as exc:
+        if isinstance(exc, HTTPError):
+            inspect_quota_http_error(provider_id, exc)
         reason = describe_provider_error(exc)
         logger.warning(
             "metadata_provider_request_failed",
