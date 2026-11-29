@@ -216,7 +216,7 @@ def test_completed_scan_keeps_its_results_and_can_still_be_refinished(
     # reopen the job for a re-finish, the stage re-runs, and the re-finish keeps the book.
     queue = _RecordingQueue()
     monkeypatch.setattr(scantailor, "get_queue", lambda: queue)
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     rescan = member.post(f"/scan/pages/{page.pk}/rescan/", data={"reason": "blurry"})
     assert rescan.status_code == 201, rescan.content
     replacement = _put_scan_page(member, page.pk, _png_for(b"after-0049"))

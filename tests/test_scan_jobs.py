@@ -543,7 +543,7 @@ def test_blank_page_is_audited_preserved_in_pdf_and_reset_on_replacement(
     book = Book.objects.create(title="A book with a blank verso")
     client, job = _create_scan_job_with_book("blank-page-reviewer", book_id=book.id)
     monkeypatch.setattr(scantailor, "get_queue", lambda: None)
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     base_url = f"/scan/jobs/{job.pk}"
 
     for sequence, width in ((1, 64), (2, 120)):
@@ -683,7 +683,7 @@ def test_blank_declaration_conflicts_with_concurrent_edits_and_reaches_other_edi
     other = Client()
     other.force_login(get_or_create_profile("blank-page-editor-b").user)
     monkeypatch.setattr(scantailor, "get_queue", lambda: None)
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     upload = _upload_scan_page(client, str(job.pk), 1, "single", b"page", filename="1.png")
     assert upload.status_code == 201
     page = job.pages.get()
@@ -985,7 +985,7 @@ def test_scan_job_finish_is_queued_and_creates_cleaned_variant(
     book = Book.objects.create(title="Scan Finish Book")
     client, job = _create_scan_job_with_book("scan-finish", book_id=book.id)
     queue = _DeferredQueue()
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: queue)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: queue)
 
     upload_payload = _valid_png_bytes()
     first = _upload_scan_page(
@@ -1094,7 +1094,7 @@ def test_scan_finalization_failure_restores_job_and_can_retry(
     assert upload.status_code == 201
 
     queue = _DeferredQueue()
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: queue)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: queue)
     original_builder = scan_pipeline._build_pdf_from_images
 
     finish = client.post(

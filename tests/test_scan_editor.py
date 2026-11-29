@@ -208,7 +208,7 @@ def test_editor_finish_explains_the_book_and_links_the_last_finalization(
     assert "data-finalization-link" not in html
 
     queue = _DeferredQueue()
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: queue)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: queue)
     finish = client.post(
         f"/scan/jobs/{job.id}/finish/",
         data=json.dumps({"create_cleaned_variant": True, "allow_raw_pages": True}),

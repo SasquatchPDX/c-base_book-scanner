@@ -199,7 +199,7 @@ def test_limit_failure_preserves_original_reclaims_scratch_and_allows_next_job(
     monkeypatch.setattr(
         conversion, "CONVERTER_REGISTRY", {"calibre": StubConverter(b"next output")}
     )
-    monkeypatch.setattr(conversion, "get_queue", lambda: None)
+    monkeypatch.setattr(conversion, "get_interactive_queue", lambda: None)
     next_job = conversion.request_conversion(source_variant=source, target_format="txt")
     assert next_job.state == ProcessingJob.JobState.SUCCESS, next_job.details
     assert len(hashes) == 1

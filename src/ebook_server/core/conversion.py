@@ -27,7 +27,7 @@ from django.conf import settings as django_settings
 from django.db import close_old_connections, transaction
 from django.utils import timezone
 
-from ebook_server.jobs import get_queue, is_stale_running, tunable_setting
+from ebook_server.jobs import get_interactive_queue, is_stale_running, tunable_setting
 from ebook_server.storage import StorageBackend
 
 from . import archive_layout, intake, worker_failures
@@ -350,11 +350,11 @@ def request_conversion(
 def _dispatch_conversion_job(job: ProcessingJob) -> None:
     job_id = str(job.job_id)
     try:
-        queue = get_queue()
+        queue = get_interactive_queue()
         if queue is None:
             process_conversion_job(job_id)
             return
-        queue.enqueue(process_conversion_job, job_id)
+        queue.enqueue(process_conversion_job, job_id, job_id=job_id)
     except Exception as exc:
         logger.exception("conversion_dispatch_failed", processing_job_id=job_id)
         _fail_conversion_job(job, f"conversion dispatch failed: {exc}")

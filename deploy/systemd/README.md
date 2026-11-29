@@ -30,11 +30,10 @@ A single-page ScanTailor edit is queued at the front of the queue, so it runs be
 queued batch work ("Apply to all pages" is split into jobs of eight pages). No
 separate queue or worker configuration is needed for that.
 
-Metadata lookups (scan identification, the scanner-OPF completion and provider check,
-review searches) use their own queue, `metadata` (`BOOK_SCANNER_METADATA_QUEUE_NAME`,
-#227). The worker template lists it before the main queue, so every worker takes a
-waiting lookup before the next stage job. Keep `metadata` in the queue list when you
-adapt the command; see "Queues" in `docs/operations.md`.
+The worker template lists `metadata interactive ebook-server`. A free worker takes
+metadata lookups first, then conversions, OCR, and scan finalization, then bulk work.
+When upgrading, install the updated worker unit, run `systemctl daemon-reload`, and
+restart all worker instances. See "Queues" in `docs/operations.md`.
 
 They assume:
 
@@ -46,8 +45,9 @@ They assume:
   no `EnvironmentFile=` is needed and `manage.py` commands run from the checkout
   see the same configuration as the services.
 
-Edit the worker's `--url` to match `BOOK_SCANNER_REDIS_URL` (and the trailing
-queue name if `BOOK_SCANNER_QUEUE_NAME` is changed). If library storage is an
+Edit the worker's `--url` to match `BOOK_SCANNER_REDIS_URL` and the queue names to match
+`BOOK_SCANNER_METADATA_QUEUE_NAME`, `BOOK_SCANNER_INTERACTIVE_QUEUE_NAME`, and
+`BOOK_SCANNER_QUEUE_NAME`. If library storage is an
 NFS/SMB mount, add `RequiresMountsFor=<storage root>` to both units' `[Unit]`
 section so they never start against an unmounted path. Adjust or remove the
 `postgresql.service` / `redis-server.service` ordering when those services run

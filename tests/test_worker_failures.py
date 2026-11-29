@@ -68,7 +68,7 @@ def test_conversion_retry_is_new_job_with_same_task_and_preserved_original(
     original = storage.hash(source.storage_identifier)
 
     monkeypatch.setattr(conversion, "CONVERTER_REGISTRY", {"calibre": StubConverter(b"recovered")})
-    monkeypatch.setattr(conversion, "get_queue", lambda: None)
+    monkeypatch.setattr(conversion, "get_interactive_queue", lambda: None)
     retry = worker_failures.recover(task.pk, user=user, action="retry")
 
     retry.refresh_from_db()
@@ -165,7 +165,7 @@ def test_ocr_automatic_retry_then_terminal_failure_and_manual_retry(
     rq_job.retries_left = 0
     ocr.process_ocr_job(str(job.job_id))
     task = ReviewTask.objects.get(processing_job=job)
-    monkeypatch.setattr(ocr, "get_queue", lambda: None)
+    monkeypatch.setattr(ocr, "get_interactive_queue", lambda: None)
     retry = worker_failures.recover(task.pk, user=user, action="retry")
     retry.refresh_from_db()
     assert retry.state == ProcessingJob.JobState.FAILED
@@ -189,7 +189,7 @@ def test_finalization_recovery_preserves_scan_restore_behavior(
         },
     )
     task = ReviewTask.objects.get(processing_job=job)
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     retry = worker_failures.recover(task.pk, user=user, action="retry")
     retry.refresh_from_db()
     scan.refresh_from_db()
@@ -310,7 +310,7 @@ def test_repeated_retry_post_cannot_start_another_attempt_after_a_fast_failure(
     task = ReviewTask.objects.get(processing_job=root)
     # A source-less conversion fails immediately; even then a repeated POST of the
     # displayed root attempt must not create a third job.
-    monkeypatch.setattr(conversion, "get_queue", lambda: None)
+    monkeypatch.setattr(conversion, "get_interactive_queue", lambda: None)
     client = Client()
     assert task.uploader is not None
     client.force_login(task.uploader)

@@ -24,7 +24,7 @@ from django.utils import timezone
 from pydantic import BaseModel, Field
 
 from ebook_server.jobs import (
-    get_queue,
+    get_interactive_queue,
     is_stale_running,
     ocr_job_timeout_seconds,
     tunable_setting,
@@ -638,7 +638,7 @@ def _find_active_ocr_job(
 def _dispatch_ocr_job(job: ProcessingJob) -> None:
     job_id = str(job.job_id)
     try:
-        queue = get_queue()
+        queue = get_interactive_queue()
         if queue is None:
             process_ocr_job(job_id)
             return

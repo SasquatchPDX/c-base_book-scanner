@@ -17,7 +17,7 @@ from django.utils import timezone
 from PIL import Image
 from rq import get_current_job
 
-from ebook_server.jobs import get_queue, is_stale_running
+from ebook_server.jobs import get_interactive_queue, is_stale_running
 from ebook_server.storage import LocalFilesystemStorage
 
 from . import (
@@ -581,7 +581,7 @@ def request_scan_finalization(
 
 
 def _dispatch_scan_finalization_job(job_id: str) -> None:
-    queue = get_queue()
+    queue = get_interactive_queue()
     if queue is None:
         process_scan_finalization_job(job_id)
         return

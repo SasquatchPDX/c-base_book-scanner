@@ -1000,7 +1000,7 @@ def test_ocr_dispatch_failure_marks_job_failed_and_dedupes(
         def enqueue(self, func: Any, *args: Any, **kwargs: Any) -> None:
             raise ConnectionError("redis down")
 
-    monkeypatch.setattr(ocr, "get_queue", lambda: DeadQueue())
+    monkeypatch.setattr(ocr, "get_interactive_queue", lambda: DeadQueue())
     failed = ocr.request_ocr_from_variant(source_variant=variant, target_formats=["txt"])
     assert failed.state == ProcessingJob.JobState.FAILED
     assert "redis down" in failed.details["error"]
@@ -1011,7 +1011,7 @@ def test_ocr_dispatch_failure_marks_job_failed_and_dedupes(
         def enqueue(self, func: Any, *args: Any, **kwargs: Any) -> None:
             calls.append(kwargs)
 
-    monkeypatch.setattr(ocr, "get_queue", lambda: OkQueue())
+    monkeypatch.setattr(ocr, "get_interactive_queue", lambda: OkQueue())
     first = ocr.request_ocr_from_variant(source_variant=variant, target_formats=["txt"])
     again = ocr.request_ocr_from_variant(source_variant=variant, target_formats=["txt"])
     other = ocr.request_ocr_from_variant(source_variant=variant, target_formats=["pdf"])

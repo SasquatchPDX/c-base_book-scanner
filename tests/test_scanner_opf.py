@@ -319,7 +319,7 @@ def _prepare_finish(key: str, member: Client, payload: bytes | None) -> None:
 def test_finish_links_the_one_book_with_the_isbn(
     key: str, admin_client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     existing = Book.objects.create(title="The Physical Book")
     Identifier.objects.create(book=existing, kind="isbn13", value=ISBN, normalized_value=ISBN)
     _prepare_finish(key, admin_client, _opf())
@@ -342,7 +342,7 @@ def test_finish_links_the_one_book_with_the_isbn(
 def test_finish_creates_a_book_from_the_opf(
     key: str, admin_client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     _prepare_finish(key, admin_client, _opf())
 
     response = _finish(admin_client)
@@ -456,7 +456,7 @@ def test_isbn_on_several_books_routes_to_review(key: str, admin_client: Client) 
 def test_opf_after_linking_updates_scanner_fields_but_not_hand_edits(
     key: str, admin_client: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     _prepare_finish(key, admin_client, _opf())
     assert _finish(admin_client).status_code == 202
     book = Book.objects.get()
@@ -513,7 +513,7 @@ def test_provider_confirmation_keeps_scanner_metadata(
     monkeypatch: pytest.MonkeyPatch,
     providers: list[dict[str, Any]],
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     providers.append(
         {
             "key": "/works/OL1W",
@@ -539,7 +539,7 @@ def test_provider_contradiction_opens_review_with_scanner_preselected(
     monkeypatch: pytest.MonkeyPatch,
     providers: list[dict[str, Any]],
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     providers.append(
         {
             "key": "/works/OL2W",
@@ -633,7 +633,7 @@ def _claim(task: ReviewTask) -> None:
 @pytest.fixture
 def held_checks(monkeypatch: pytest.MonkeyPatch) -> _RecordingQueue:
     """Provider checks are queued, not run: the test runs them in the order it wants."""
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     recording = _RecordingQueue()
     monkeypatch.setattr(scanner_opf, "get_queue", lambda *_: recording)
     return recording
@@ -844,7 +844,7 @@ def _identification_jobs() -> list[ProcessingJob]:
 def test_isbn_only_opf_is_completed_in_the_background_and_finish_uses_it(
     key: str, admin_client: Client, providers: list[dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     providers.append(_provider_record("The Physical Book", "Ada Scanner"))
     _prepare_finish(key, admin_client, _opf(title=None, authors=(), language=None))
 

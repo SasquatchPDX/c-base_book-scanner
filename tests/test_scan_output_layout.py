@@ -54,7 +54,7 @@ def _post_log(client: Client, job: ScanJob, payload: bytes, name: str = "scan.lo
 
 def _finalize(client: Client, job: ScanJob, monkeypatch: pytest.MonkeyPatch) -> None:
     queue = _DeferredQueue()
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: queue)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: queue)
     upload = _upload_scan_page(
         client,
         str(job.id),

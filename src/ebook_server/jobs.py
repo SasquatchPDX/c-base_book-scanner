@@ -11,7 +11,8 @@ from typing import Any, Protocol
 import structlog
 from django.conf import settings
 from redis import Redis
-from rq import Queue, Retry
+from redis.exceptions import RedisError
+from rq import Queue, Retry, Worker
 from rq.scheduler import SCHEDULER_LOCKING_KEY_TEMPLATE
 
 logger = structlog.get_logger(__name__)
@@ -157,6 +158,40 @@ def get_metadata_queue() -> QueueLike | None:
     return get_queue(metadata_queue_name())
 
 
+def interactive_queue_name() -> str:
+    """RQ queue for conversion, OCR and scan finalization (#234)."""
+    return str(tunable_setting("BOOK_SCANNER_INTERACTIVE_QUEUE_NAME", "interactive"))
+
+
+def get_interactive_queue() -> QueueLike | None:
+    return get_queue(interactive_queue_name())
+
+
+def queue_names(*, include_disabled_llm: bool = False) -> list[str]:
+    names = [metadata_queue_name(), interactive_queue_name(), settings.BOOK_SCANNER_QUEUE_NAME]
+    if include_disabled_llm or getattr(settings, "BOOK_SCANNER_LLM_ENABLED", False):
+        names.append(llm_queue_name())
+    return list(dict.fromkeys(names))
+
+
+def interactive_queue_position(job_id: str) -> int | None:
+    """Return a one-based position for an RQ job currently in the interactive queue."""
+    queue_url = settings.BOOK_SCANNER_QUEUE_URL
+    if not queue_url or queue_url.startswith("inline://"):
+        return None
+    try:
+        # The status page polls. Bound Redis latency and search work even if an
+        # operator configures the interactive queue to share the bulk queue.
+        with Redis.from_url(
+            queue_url, socket_connect_timeout=0.5, socket_timeout=0.5
+        ) as connection:
+            queue = Queue(interactive_queue_name(), connection=connection)
+            position = connection.lpos(queue.key, job_id, maxlen=10_000)
+    except RedisError:
+        return None
+    return position + 1 if isinstance(position, int) else None
+
+
 def job_timeout_seconds(job_type: str) -> int:
     if job_type == "ocr":
         return ocr_job_timeout_seconds()
@@ -207,10 +242,10 @@ def rq_pending_job_args() -> tuple[set[str] | None, bool | None]:
     rq_queue = getattr(queue, "queue", None)
     if rq_queue is None:
         return None, None
-    # LLM identification (#26) and metadata lookups (#227) run on their own queues;
-    # inspect them too.
     rq_queues = [rq_queue]
-    for extra_name in (llm_queue_name(), metadata_queue_name()):
+    for extra_name in queue_names(include_disabled_llm=True):
+        if extra_name == rq_queue.name:
+            continue
         extra = getattr(get_queue(extra_name), "queue", None)
         if extra is not None and all(extra.name != known.name for known in rq_queues):
             rq_queues.append(extra)
@@ -228,6 +263,25 @@ def rq_pending_job_args() -> tuple[set[str] | None, bool | None]:
         return None, None
     ids = {row_id for job in jobs if job is not None for row_id in rq_job_row_ids(job)}
     return ids, scheduler
+
+
+def rq_queues_without_workers() -> list[str]:
+    """Identify queues with pending deliveries and no live RQ worker registration."""
+    unserved = []
+    for queue_name in queue_names(include_disabled_llm=True):
+        configured = get_queue(queue_name)
+        if not isinstance(configured, ConfiguredQueue):
+            continue
+        queue = configured.queue
+        try:
+            if queue.count == 0 and queue.scheduled_job_registry.count == 0:
+                continue
+            worker_keys = Worker.all_keys(queue=queue)
+            if not worker_keys or not queue.connection.exists(*worker_keys):
+                unserved.append(queue_name)
+        except RedisError:
+            return unserved
+    return unserved
 
 
 def rq_job_row_ids(job: Any) -> list[str]:

@@ -817,7 +817,7 @@ def _existing_front_cover(book: Book) -> CoverImage:
 def test_covers_appear_on_the_book_after_finish(
     key: str, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     page, front, back = _jpeg(b"p0"), _jpeg(b"front", (600, 800)), _jpeg(b"back", (600, 800))
     assert _put_page(key, 0, page).status_code == 201
     assert _put_cover(key, "front", front).status_code == 201

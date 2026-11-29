@@ -10,7 +10,12 @@ from django.utils import timezone
 
 from ebook_server.core import conversion, intake, scan_pipeline
 from ebook_server.core.models import ProcessingJob, ScanJob, ScanLog
-from ebook_server.jobs import is_stale_running, rq_pending_job_args, stale_after
+from ebook_server.jobs import (
+    is_stale_running,
+    rq_pending_job_args,
+    rq_queues_without_workers,
+    stale_after,
+)
 
 
 class Command(BaseCommand):
@@ -43,6 +48,14 @@ class Command(BaseCommand):
                     "or delayed retries will never run.",
                 ),
             )
+        if rq_ids is not None:
+            for queue_name in rq_queues_without_workers():
+                self.stdout.write(
+                    self.style.WARNING(
+                        f"WARNING: RQ queue {queue_name!r} has pending jobs but no live worker. "
+                        "Add it to a worker's queue list.",
+                    ),
+                )
 
         stale: list[tuple[ProcessingJob, str]] = []
         for job in ProcessingJob.objects.filter(
