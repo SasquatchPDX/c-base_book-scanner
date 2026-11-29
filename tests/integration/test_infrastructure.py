@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import cast
@@ -121,14 +122,20 @@ def _wait_for_http(url: str, process: subprocess.Popen[str], *, timeout: float =
 
 
 @contextmanager
-def _running_uvicorn() -> Iterator[subprocess.Popen[str]]:
+def _running_uvicorn(
+    *,
+    postgres_application_name: str | None = None,
+) -> Iterator[subprocess.Popen[str]]:
     environment = _worker_environment_for_test_database()
     environment["BOOK_SCANNER_SCANTAILOR_EVENT_STREAM_INTERVAL_SECONDS"] = "0.2"
     environment["BOOK_SCANNER_SCANTAILOR_EVENT_STREAM_MAX_EVENTS"] = "30"
-    uvicorn_executable = Path(sys.executable).with_name("uvicorn")
+    if postgres_application_name is not None:
+        environment["PGAPPNAME"] = postgres_application_name
     process = subprocess.Popen(
         [
-            str(uvicorn_executable),
+            sys.executable,
+            "-m",
+            "uvicorn",
             "ebook_server.asgi:application",
             "--host",
             "0.0.0.0",
@@ -571,6 +578,46 @@ def test_readiness_uses_live_postgresql_redis_and_storage(tmp_path: Path) -> Non
     dependencies = {item["name"]: item["status"] for item in payload["dependencies"]}
     assert payload["status"] == "ready"
     assert dependencies == {"database": "ok", "storage": "ok", "queue": "ok"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_uvicorn_releases_postgres_connections_after_authenticated_requests() -> None:
+    assert connection.vendor == "postgresql"
+    profile = get_or_create_profile("asgi-connection-test-member")
+    book = Book.objects.create(title="ASGI Connection Test")
+    django_client = Client()
+    django_client.force_login(profile.user)
+    cookie_name = django_settings.SESSION_COOKIE_NAME
+    session_cookie = django_client.cookies[cookie_name].value
+    postgres_application_name = "book-scanner-asgi-connection-test"
+    book_url = f"http://127.0.0.1:18081/library/books/{book.id}/"
+
+    with (
+        _running_uvicorn(postgres_application_name=postgres_application_name),
+        httpx.Client(cookies={cookie_name: session_cookie}, timeout=5) as client,
+        ThreadPoolExecutor(max_workers=8) as requests,
+    ):
+        for _ in range(3):
+            for response in requests.map(client.get, [book_url] * 8):
+                assert response.status_code == 200, response.text
+                assert response.json()["title"] == book.title
+
+            # Uvicorn can flush the response before Django finishes response.close().
+            deadline = time.monotonic() + 3.0
+            remaining = -1
+            while time.monotonic() < deadline:
+                with connection.cursor() as cursor:
+                    cursor.execute(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE datname = current_database() AND usename = current_user "
+                        "AND application_name = %s",
+                        [postgres_application_name],
+                    )
+                    remaining = cursor.fetchone()[0]
+                if remaining == 0:
+                    break
+                time.sleep(0.05)
+            assert remaining == 0, f"Uvicorn left {remaining} PostgreSQL connections open"
 
 
 @pytest.mark.django_db(transaction=True)

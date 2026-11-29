@@ -24,6 +24,12 @@ remain asynchronous:
 uv run uvicorn ebook_server.asgi:application --host 127.0.0.1 --port 8000
 ```
 
+Keep Django's `CONN_MAX_AGE` at `0` for ASGI. Django opens a database
+connection when a request first needs it and closes it when the response
+finishes. A positive lifetime can leave connections open in per-request threads
+until PostgreSQL runs out of connection slots. See
+[Django's database connection guidance](https://docs.djangoproject.com/en/5.2/ref/databases/#persistent-connections).
+
 The HTTPS proxy must pass streaming responses without buffering and keep the SSE
 connection open long enough for its configured lifetime. The application also
 sets `X-Accel-Buffering: no`. Tune the one-second/45-iteration defaults with

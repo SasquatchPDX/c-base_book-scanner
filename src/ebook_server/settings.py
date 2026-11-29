@@ -387,7 +387,8 @@ TEMPLATES = [
 DATABASES = {
     "default": dj_database_url.parse(
         settings.database_url or settings.default_database_url,
-        conn_max_age=600,
+        # Django's per-request ASGI threads need to release their connections.
+        conn_max_age=0,
     )
 }
 
