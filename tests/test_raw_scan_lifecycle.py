@@ -364,7 +364,7 @@ def test_identical_retry_after_a_replacement_still_verifies(
     """After a rescan replaced page 1 on a complete job, the scanner's lost-response
     retry of the manifest serif verified is still 200; any other manifest is checked
     against what serif holds now."""
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     book = Book.objects.create(title="Retry After Rescan")
     key, pages = _captured_job_with_book(key, member, book)
     assert (
@@ -733,7 +733,7 @@ def _captured_job_with_book(key: str, member: Client, book: Book) -> tuple[str, 
 def test_finish_from_captured_requires_processed_output_unless_allowed(
     key: str, member: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     book = Book.objects.create(title="Finished From Captured")
     _captured_job_with_book(key, member, book)
 
@@ -753,7 +753,7 @@ def test_finish_from_captured_requires_processed_output_unless_allowed(
 def test_finish_uses_a_registered_book_linker_before_identification(
     key: str, member: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     _register(key)
     _add_page(member, JOB_ID, 1, b"one")
     book = Book.objects.create(title="Linked From OPF")
@@ -808,7 +808,7 @@ def test_finish_without_a_linked_book_keeps_scan_identification(
 def test_replacement_on_complete_job_returns_to_captured_until_refinished(
     key: str, member: Client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(scan_pipeline, "get_queue", lambda: None)
+    monkeypatch.setattr(scan_pipeline, "get_interactive_queue", lambda: None)
     book = Book.objects.create(title="Rescanned After Finish")
     key, _ = _captured_job_with_book(key, member, book)
     assert (

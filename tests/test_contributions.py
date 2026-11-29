@@ -874,7 +874,7 @@ def test_scan_finalization_emits_pending_event_for_page_owner(
     from PIL import Image
 
     monkeypatch.setattr("django.conf.settings.APP_DATA_DIR", tmp_path)
-    monkeypatch.setattr("ebook_server.core.scan_pipeline.get_queue", lambda: None)
+    monkeypatch.setattr("ebook_server.core.scan_pipeline.get_interactive_queue", lambda: None)
     operator = _member("scanner-op")
     client = _client(operator)
     book = Book.objects.create(title="Scanned for points")

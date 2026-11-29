@@ -11,6 +11,8 @@ import time
 from collections.abc import Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from datetime import timedelta
+from io import StringIO
 from pathlib import Path
 from typing import cast
 from urllib.parse import urlparse
@@ -21,6 +23,7 @@ import pytest
 from bs4 import BeautifulSoup
 from django.conf import settings as django_settings
 from django.contrib.auth import authenticate
+from django.core.management import call_command
 from django.db import connection, transaction
 from django.db.migrations.recorder import MigrationRecorder
 from django.http import StreamingHttpResponse
@@ -42,7 +45,7 @@ from ebook_server.core.models import (
     get_or_create_profile,
 )
 from ebook_server.core.rate_limit import RedisRateLimiter
-from ebook_server.jobs import ConfiguredQueue, get_queue
+from ebook_server.jobs import ConfiguredQueue, get_interactive_queue, get_queue
 from ebook_server.storage import LocalFilesystemStorage
 
 pytestmark = [
@@ -54,8 +57,13 @@ pytestmark = [
 ]
 
 
-def _run_rq_worker(queue_name: str, *, environment: dict[str, str] | None = None) -> None:
+def _run_rq_worker(
+    *queue_names: str,
+    environment: dict[str, str] | None = None,
+    max_jobs: int | None = None,
+) -> None:
     rq_executable = Path(sys.executable).with_name("rq")
+    job_limit = ["--max-jobs", str(max_jobs)] if max_jobs is not None else []
     worker = subprocess.run(
         [
             str(rq_executable),
@@ -67,7 +75,8 @@ def _run_rq_worker(queue_name: str, *, environment: dict[str, str] | None = None
             "ebook_server.rq_settings",
             "--worker-class",
             "ebook_server.recovery_worker.RecoveryWorker",
-            queue_name,
+            *job_limit,
+            *queue_names,
         ],
         cwd=Path(__file__).resolve().parents[2],
         env=environment or os.environ.copy(),
@@ -328,6 +337,9 @@ def test_member_conversion_runs_through_redis_rq_and_real_pandoc(
     redis_connection = Redis.from_url(os.environ["BOOK_SCANNER_REDIS_URL"])
     redis_connection.flushdb()
     try:
+        bulk_queue = get_queue()
+        assert isinstance(bulk_queue, ConfiguredQueue)
+        bulk_job = bulk_queue.enqueue(operator.add, 1, 2)
         client = Client()
         client.force_login(profile.user)
         requested = client.post(
@@ -345,13 +357,28 @@ def test_member_conversion_runs_through_redis_rq_and_real_pandoc(
         job = ProcessingJob.objects.get(job_id=requested.json()["job_id"])
         assert job.state == ProcessingJob.JobState.QUEUED
 
-        queue = get_queue()
+        queue = get_interactive_queue()
         assert isinstance(queue, ConfiguredQueue)
+        status = client.get(f"/conversions/{job.job_id}/?view=html")
+        assert b"Position 1 in the interactive queue." in status.content
+        ProcessingJob.objects.filter(pk=job.pk).update(
+            scheduled_at=timezone.now() - timedelta(days=2)
+        )
+        recovery_output = StringIO()
+        call_command("recover_stale_jobs", "--apply", stdout=recovery_output)
+        assert f"RQ queue {queue.queue.name!r} has pending jobs but no live worker" in (
+            recovery_output.getvalue()
+        )
+        job.refresh_from_db()
+        assert job.state == ProcessingJob.JobState.QUEUED
         _run_rq_worker(
             queue.queue.name,
+            bulk_queue.queue.name,
             environment=_worker_environment_for_test_database(),
+            max_jobs=1,
         )
 
+        assert bulk_job.get_status() == JobStatus.QUEUED
         job.refresh_from_db()
         assert job.state == ProcessingJob.JobState.SUCCESS
         output_variant = FileVariant.objects.get(pk=job.details["output_variant_id"])
@@ -477,7 +504,7 @@ def test_member_calibre_conversions_preserve_quality_across_reverse_epub_routes(
             job = ProcessingJob.objects.get(job_id=requested.json()["job_id"])
             assert job.state == ProcessingJob.JobState.QUEUED
 
-            queue = get_queue()
+            queue = get_interactive_queue()
             assert isinstance(queue, ConfiguredQueue)
             _run_rq_worker(
                 queue.queue.name,
@@ -516,7 +543,7 @@ def test_member_calibre_conversions_preserve_quality_across_reverse_epub_routes(
             job = ProcessingJob.objects.get(job_id=requested.json()["job_id"])
             assert job.state == ProcessingJob.JobState.QUEUED
 
-            queue = get_queue()
+            queue = get_interactive_queue()
             assert isinstance(queue, ConfiguredQueue)
             _run_rq_worker(
                 queue.queue.name,

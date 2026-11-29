@@ -25,6 +25,8 @@ from django.http.response import HttpResponseBase
 from django.shortcuts import redirect, render
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
+from ebook_server.jobs import interactive_queue_position
+
 from . import (
     book_deletion,
     combine,
@@ -1090,10 +1092,15 @@ def conversion_job_status(
         return HttpResponseNotFound()
     payload = conversion.conversion_job_payload(job)
     if _wants_html(request):
+        position = (
+            interactive_queue_position(str(job.job_id))
+            if job.state == ProcessingJob.JobState.QUEUED
+            else None
+        )
         return render(
             request,
             "core/processing_job.html",
-            {"job": job, "payload": payload, "kind": "Conversion"},
+            {"job": job, "payload": payload, "kind": "Conversion", "queue_position": position},
         )
     return JsonResponse(payload)
 

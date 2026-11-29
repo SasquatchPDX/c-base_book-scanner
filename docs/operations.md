@@ -1054,7 +1054,7 @@ uv run python manage.py ingest_sources --source-id 1 --retry-failed
 
 ### Batching, rate limits, and pausing a source
 
-`ingest_sources` never queues a whole source at once. Each run queues at most:
+`ingest_sources` limits how much it queues per run:
 
 - the source's **batch size**: import jobs in flight (DISCOVERED through
   ARCHIVING; LOW_CONFIDENCE jobs waiting for review do not count). Set it per
@@ -1068,6 +1068,10 @@ uv run python manage.py ingest_sources --source-id 1 --retry-failed
 
 Files beyond the limit are picked up by later runs, so run `ingest_sources` on a
 schedule (cron/systemd timer) to work through a large source gradually.
+With unlimited batching, a run can fill the main queue with an entire source.
+Conversions, OCR, and scan finalization take priority over that backlog when
+workers listen on the interactive queue. Each worker finishes its current job
+before picking up the next one.
 
 To pause a source, use the "Pause imports" admin action (or set `is_paused`).
 A paused source queues nothing, and queued jobs that have not started yet are
@@ -1499,8 +1503,7 @@ other formats are re-assessed when it is accepted.
 
 ## Workers and external tools
 
-Start RQ workers with the queue name configured by
-`BOOK_SCANNER_QUEUE_NAME` (default `ebook-server`). Conversion routes only appear
+Start RQ workers with the queue list below. Conversion routes only appear
 when their executable is installed. Install Calibre and/or Pandoc in the worker
 image, run converters without elevated privileges, and apply host/container CPU,
 memory, process, and filesystem limits in addition to the application job timeout.
@@ -1558,7 +1561,7 @@ unreferenced temporary artifacts; Python cleanup cannot run after `SIGKILL`.
 ```bash
 uv run rq worker --with-scheduler --config ebook_server.rq_settings \
   --worker-class ebook_server.recovery_worker.RecoveryWorker \
-  --url redis://localhost:6379/0 metadata ebook-server
+  --url redis://localhost:6379/0 metadata interactive ebook-server
 ```
 
 **`--with-scheduler` is mandatory on at least one worker.** Failed jobs retry
@@ -1584,18 +1587,25 @@ stay queued and `recover_stale_jobs` reports them.
 
 | Queue (setting, default) | Jobs |
 |---|---|
-| `BOOK_SCANNER_QUEUE_NAME` (`ebook-server`) | everything else: imports, conversions, OCR, ScanTailor stage jobs, finalization |
+| `BOOK_SCANNER_QUEUE_NAME` (`ebook-server`) | imports, ScanTailor stage jobs, and other background work |
 | `BOOK_SCANNER_METADATA_QUEUE_NAME` (`metadata`) | metadata lookups: scan identification (including the automatic completion of a scanner OPF), the scanner-OPF provider check, a review's "Search again" (#227) |
+| `BOOK_SCANNER_INTERACTIVE_QUEUE_NAME` (`interactive`) | conversions, OCR, and scan finalization (#234) |
 | `BOOK_SCANNER_LLM_QUEUE_NAME` (`llm`) | LLM identification assist (above) |
 
-Metadata lookups are a few HTTP requests each; on the shared queue they waited behind
-hundreds of ScanTailor stage jobs (#227). The `deploy/systemd` worker template lists
-`metadata ebook-server`: RQ serves the queues in that order, so every free worker takes a
-waiting lookup before the next stage job, and no extra worker is needed. **When upgrading,
-copy the new unit (or add `metadata` before the main queue name in your own worker
-command) and restart the workers**; without a worker on `metadata`, lookups stay queued
-and `recover_stale_jobs` reports them. `GET /metrics` reports the queue's depth as
-`ebook_server_queue{queue="metadata"}`.
+The `deploy/systemd` worker template lists `metadata interactive ebook-server`.
+RQ checks those queues in order when a worker becomes free. The conversion page
+shows the job's position among jobs waiting on the interactive queue when Redis
+can report it. Running jobs and work on other queues can affect the wait.
+
+When upgrading, copy the new unit and run `systemctl daemon-reload`, or put
+`metadata` and `interactive` before the main queue in your own worker command.
+Restart the workers. Use the configured queue names if they differ from the
+defaults. Keep workers listening on the main queue to finish jobs queued before
+the upgrade.
+
+`GET /metrics` reports depth for each queue, for example
+`ebook_server_queue{measure="depth",queue="interactive"}`.
+`recover_stale_jobs` warns when a queue has pending jobs but no live worker.
 
 ### Worker concurrency (ScanTailor-Web batches)
 

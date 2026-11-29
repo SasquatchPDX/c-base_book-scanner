@@ -89,6 +89,7 @@ def test_metrics_require_bearer_token_and_expose_persistent_job_state() -> None:
         "1.0"
     ) in body
     assert 'ebook_server_queue{measure="up",queue="ebook-server"} 1.0' in body
+    assert 'ebook_server_queue{measure="depth",queue="interactive"} 0.0' in body
     assert 'ebook_server_processing_job_oldest_age_seconds{job_type="ocr",state="queued"} ' in body
     assert 'ebook_server_processing_job_failures_recent{job_type="ocr",window="1h"} 1.0' in body
     assert (

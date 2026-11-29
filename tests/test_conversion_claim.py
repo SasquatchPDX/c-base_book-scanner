@@ -73,14 +73,15 @@ def test_enqueue_error_cannot_fail_a_worker_that_already_started(
     job, _ = create_conversion(tmp_path, monkeypatch)
 
     class AmbiguousQueue:
-        def enqueue(self, function: Any, job_id: str) -> None:
+        def enqueue(self, function: Any, processing_id: str, *, job_id: str) -> None:
+            assert processing_id == job_id
             if complete:
                 function(job_id)
             else:
                 assert conversion._claim_conversion_job(job_id) is not None
             raise RuntimeError("enqueue acknowledgement lost")
 
-    monkeypatch.setattr(conversion, "get_queue", lambda: AmbiguousQueue())
+    monkeypatch.setattr(conversion, "get_interactive_queue", lambda: AmbiguousQueue())
     conversion._dispatch_conversion_job(job)
     job.refresh_from_db()
     assert job.state == (

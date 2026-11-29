@@ -93,6 +93,7 @@ class Settings(BaseSettings):
     # review "Search again") run on their own queue so they never wait behind
     # ScanTailor stage jobs (#227). Workers list it before the main queue.
     metadata_queue_name: str = "metadata"
+    interactive_queue_name: str = "interactive"
     # Look up missing scanner-OPF fields automatically when an OPF arrives (#227).
     scan_metadata_completion: bool = True
     ldap_mode: str = "stub"
@@ -467,6 +468,7 @@ BOOK_SCANNER_QUEUE_FAILURE_TTL_SECONDS = settings.queue_failure_ttl_seconds
 BOOK_SCANNER_QUEUE_RETRY_MAX = settings.queue_retry_max
 BOOK_SCANNER_QUEUE_RETRY_INTERVALS = settings.queue_retry_intervals
 BOOK_SCANNER_METADATA_QUEUE_NAME = settings.metadata_queue_name
+BOOK_SCANNER_INTERACTIVE_QUEUE_NAME = settings.interactive_queue_name
 BOOK_SCANNER_SCAN_METADATA_COMPLETION = settings.scan_metadata_completion
 BOOK_SCANNER_LDAP_MODE = settings.ldap_mode
 BOOK_SCANNER_LDAP_SERVER_URI = settings.ldap_server_uri

@@ -6,6 +6,7 @@ from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import Mock, call
 
 import img2pdf
 import pytest
@@ -14,7 +15,8 @@ from django.test import override_settings
 from django.utils import timezone
 from PIL import Image
 
-from ebook_server.core import conversion, scan_pipeline
+from ebook_server import jobs
+from ebook_server.core import conversion, ocr, scan_pipeline
 from ebook_server.core.models import (
     Book,
     FileVariant,
@@ -40,6 +42,30 @@ def test_inline_queue_does_not_forward_rq_options() -> None:
 
     InlineQueue().enqueue(job, "x", job_timeout=7200, retry=None, raise_on_error=True)
     assert seen == {"value": "x", "raise_on_error": True}
+
+
+@pytest.mark.django_db
+@override_settings(BOOK_SCANNER_INTERACTIVE_QUEUE_NAME="member-work")
+def test_member_processing_dispatches_to_the_configured_interactive_queue(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queue = Mock()
+    get_queue = Mock(return_value=queue)
+    monkeypatch.setattr(jobs, "get_queue", get_queue)
+    conversion_job = ProcessingJob.objects.create(job_type=ProcessingJob.JobType.CONVERSION)
+    ocr_job = ProcessingJob.objects.create(job_type=ProcessingJob.JobType.OCR)
+
+    conversion_id = str(conversion_job.job_id)
+    conversion._dispatch_conversion_job(conversion_job)
+    ocr._dispatch_ocr_job(ocr_job)
+    scan_pipeline._dispatch_scan_finalization_job("finalization")
+
+    assert get_queue.call_args_list == [call("member-work")] * 3
+    assert queue.enqueue.call_args_list == [
+        call(conversion.process_conversion_job, conversion_id, job_id=conversion_id),
+        call(ocr.process_ocr_job, str(ocr_job.job_id), job_timeout=jobs.ocr_job_timeout_seconds()),
+        call(scan_pipeline.process_scan_finalization_job, "finalization", raise_on_error=True),
+    ]
 
 
 class _FakeRedisQueue:
@@ -119,7 +145,7 @@ def test_conversion_dispatch_failure_marks_job_failed(
         def enqueue(self, *args: Any, **kwargs: Any) -> None:
             raise ConnectionError("redis down")
 
-    monkeypatch.setattr(conversion, "get_queue", lambda: DeadQueue())
+    monkeypatch.setattr(conversion, "get_interactive_queue", lambda: DeadQueue())
     monkeypatch.setattr(conversion, "CONVERTER_REGISTRY", {"calibre": StubConverter(b"x")})
     job = conversion.request_conversion(source_variant=variant, target_format="pdf")
     assert job.state == ProcessingJob.JobState.FAILED
