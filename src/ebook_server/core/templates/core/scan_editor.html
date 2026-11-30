@@ -56,6 +56,7 @@
           {% if latest_finalization %}
             <p class="st-job-line"><a href="{% url 'scan-finalization-job-status' latest_finalization.job_id %}?view=html" data-finalization-link>Last finish: {{ latest_finalization.get_state_display|lower }}</a></p>
           {% endif %}
+          {% if can_delete %}<p class="st-job-line"><a href="{% url 'scan-job-delete' job.id %}?view=html">Delete scan job</a></p>{% endif %}
         </header>
         <ol class="st-stages" aria-label="Processing stages">
           {% for stage in stage_navigation %}

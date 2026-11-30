@@ -2299,23 +2299,6 @@ class ReviewTask(models.Model):
     def is_resolved(self) -> bool:
         return self.state == self.State.RESOLVED
 
-    def can_be_resolved_by(self, user: User) -> bool:
-        try:
-            role = user.library_profile.role
-        except Exception:
-            return False
-        if role == UserRole.ADMIN:
-            return True
-        if self.processing_job_id is not None:
-            return user.pk == self.uploader_id
-        import_job = self.import_job
-        if import_job is not None:
-            return user == import_job.uploader
-        scan_job = self.scan_job
-        if scan_job is not None:
-            return user == scan_job.operator
-        return False
-
     def __str__(self) -> str:
         source_id = self.import_job_id or self.scan_job_id or self.processing_job_id
         return f"{source_id}:{self.task_type}:{self.state}"

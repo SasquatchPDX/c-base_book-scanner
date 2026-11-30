@@ -88,7 +88,7 @@
           </div>
         </article>
       {% empty %}
-        <p class="empty-state">Nothing needs review.</p>
+        <p class="empty-state">{% if filters_active %}No reviews match these filters.{% else %}Nothing needs review.{% endif %}</p>
       {% endfor %}
     </div>
   </form>

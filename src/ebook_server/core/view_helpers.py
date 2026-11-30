@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from django.contrib.auth.decorators import user_passes_test
+from django.core.exceptions import PermissionDenied
 from django.http import (
     HttpRequest,
     HttpResponse,
@@ -84,7 +86,7 @@ def _cleanup_staged_upload(path: str) -> None:
 
 def _active_library_profile(request: HttpRequest) -> AppUserProfile | None:
     profile = _profile_for_request(request)
-    if profile is None or profile.is_disabled:
+    if profile is None or profile.is_disabled or not request.user.is_active:
         return None
     return profile
 
@@ -96,6 +98,18 @@ def _profile_for_request(request: HttpRequest) -> AppUserProfile | None:
         return request.user.library_profile
     except AppUserProfile.DoesNotExist:
         return None
+
+
+def _is_active_member(user: Any) -> bool:
+    if not user.is_authenticated:
+        return False
+    profile = getattr(user, "library_profile", None)
+    if profile is None or profile.is_disabled or not user.is_active:
+        raise PermissionDenied
+    return True
+
+
+active_member_required = user_passes_test(_is_active_member)
 
 
 def _json_body(request: HttpRequest) -> dict[str, Any]:

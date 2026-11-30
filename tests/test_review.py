@@ -246,7 +246,7 @@ def test_low_confidence_import_creates_open_review_task(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_permission_model_for_review_resolution(
+def test_member_can_mark_another_members_review_unidentified(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -274,10 +274,12 @@ def test_permission_model_for_review_resolution(
 
     response_other = other_client.post(
         f"/reviews/{task.id}/unidentified/",
-        data=b'{"notes":"should fail"}',
+        data=b'{"notes":"member decision"}',
         content_type="application/json",
     )
-    assert response_other.status_code == 403
+    assert response_other.status_code == 200
+    task.refresh_from_db()
+    assert task.reviewer == other_profile.user
 
     response_admin = admin_client.post(
         f"/reviews/{task.id}/unidentified/",
@@ -457,7 +459,7 @@ def test_search_again_requeries_archived_import_and_replaces_candidates(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_review_identification_status_enforces_task_permissions(
+def test_review_identification_status_is_shared_with_members(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -476,7 +478,7 @@ def test_review_identification_status_enforces_task_permissions(
     other = get_or_create_profile("review-search-status-other")
     other_client = Client()
     other_client.force_login(other.user)
-    assert other_client.get(f"/review-identifications/{job_id}/").status_code == 403
+    assert other_client.get(f"/review-identifications/{job_id}/").status_code == 200
 
     admin = get_or_create_profile("review-search-status-admin", role="admin")
     admin_client = Client()

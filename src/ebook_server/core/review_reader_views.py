@@ -8,7 +8,6 @@ from collections.abc import Iterator
 from typing import BinaryIO
 
 import structlog
-from django.contrib.auth.decorators import login_required
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -26,9 +25,8 @@ from django.views.decorators.http import require_GET
 from . import review_reader
 from .models import ReviewTask
 from .review_reader import PreviewUnavailable, ReaderSource
-from .review_views import _can_manage_review_task
 from .storage_registry import StorageConfigurationError, backend_for_location
-from .view_helpers import _profile_for_request
+from .view_helpers import _profile_for_request, active_member_required
 
 logger = structlog.get_logger(__name__)
 
@@ -50,7 +48,7 @@ def _task_source(
         ).get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     source = review_reader.find_source(task, source_key)
     if source is None:
@@ -120,7 +118,7 @@ def _int_param(request: HttpRequest, name: str) -> int:
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_reader_file(request: HttpRequest, task_id: int, source_key: str) -> HttpResponseBase:
     """Stream the raw file: inline only for PDF/PNG, otherwise as an attachment."""
     source = _task_source(request, task_id, source_key)
@@ -172,7 +170,7 @@ def review_reader_file(request: HttpRequest, task_id: int, source_key: str) -> H
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_reader_text(request: HttpRequest, task_id: int, source_key: str) -> HttpResponseBase:
     """One page of a server-decoded plain-text file as JSON."""
     source = _task_source(request, task_id, source_key)
@@ -199,7 +197,7 @@ def review_reader_text(request: HttpRequest, task_id: int, source_key: str) -> H
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_reader_parts(request: HttpRequest, task_id: int, source_key: str) -> HttpResponseBase:
     """The navigable parts of a document (EPUB chapters) or comic (CBZ pages)."""
     source = _task_source(request, task_id, source_key)
@@ -227,7 +225,7 @@ def review_reader_parts(request: HttpRequest, task_id: int, source_key: str) -> 
 
 
 @require_GET
-@login_required
+@active_member_required
 @xframe_options_sameorigin
 def review_reader_document(
     request: HttpRequest,
@@ -266,7 +264,7 @@ def review_reader_document(
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_reader_page_image(
     request: HttpRequest,
     task_id: int,

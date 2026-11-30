@@ -1,0 +1,16 @@
+{% extends "core/base.html" %}
+{% block title %}Delete {{ title }} · ebooklib{% endblock %}
+{% block content %}
+<div class="narrow">
+  <h1>Delete {{ title }}?</h1>
+  <p>Job <code>{{ job.pk }}</code> has {{ page_count }} page{{ page_count|pluralize }}. Deleting it permanently removes those pages, their earlier versions, and the ScanTailor files.</p>
+  {% if job.book_id %}<p>The linked library book and its published files will stay in the library.</p>{% endif %}
+  <form method="post" class="danger-zone">
+    {% csrf_token %}
+    <input type="hidden" name="confirm_job_id" value="{{ job.pk }}">
+    <input type="hidden" name="page_count" value="{{ page_count }}">
+    <button class="danger" type="submit">Delete scan job</button>
+    <a href="{% url 'scan-job-editor' job.id %}">Return to scan</a>
+  </form>
+</div>
+{% endblock %}

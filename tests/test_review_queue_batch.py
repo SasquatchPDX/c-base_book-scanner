@@ -209,13 +209,13 @@ def test_queue_page_size_setting_and_cap(settings: Any) -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_normal_user_queue_only_shows_own_tasks() -> None:
+def test_normal_user_queue_shows_other_members_tasks() -> None:
     owner = get_or_create_profile("own-queue-owner")
     other = get_or_create_profile("own-queue-other")
     mine = _make_task(owner.user, "mine", [0.9])
-    _make_task(other.user, "theirs", [0.9])
+    theirs = _make_task(other.user, "theirs", [0.9])
     items = _client(owner).get("/reviews/").json()["items"]
-    assert [item["id"] for item in items] == [str(mine.id)]
+    assert {item["id"] for item in items} == {str(mine.id), str(theirs.id)}
 
 
 # --- batch accept --------------------------------------------------------------------
@@ -274,35 +274,23 @@ def test_batch_accept_resolves_only_unambiguous_high_confidence_tasks(settings: 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_normal_user_cannot_batch_accept_other_users_tasks() -> None:
+def test_normal_user_can_batch_accept_other_users_tasks() -> None:
     owner = get_or_create_profile("batch-perm-owner")
-    intruder = get_or_create_profile("batch-perm-intruder")
-    admin = get_or_create_profile("batch-perm-admin", role="admin")
+    reviewer = get_or_create_profile("batch-perm-reviewer")
     theirs = _make_task(owner.user, "theirs", [0.95])
-    mine = _make_task(intruder.user, "mine", [0.95])
+    mine = _make_task(reviewer.user, "mine", [0.95])
 
-    response = _client(intruder).post(
+    response = _client(reviewer).post(
         "/reviews/batch-accept/",
         data={"task_ids": [theirs.id, mine.id]},
         content_type="application/json",
     )
     results = {item["task_id"]: item for item in response.json()["results"]}
-    assert results[str(theirs.id)]["outcome"] == "forbidden"
-    # Nothing about a forbidden task is disclosed.
-    assert set(results[str(theirs.id)]) == {"task_id", "outcome"}
+    assert results[str(theirs.id)]["outcome"] == "accepted"
     assert results[str(mine.id)]["outcome"] == "accepted"
     theirs.refresh_from_db()
-    assert theirs.state == ReviewTask.State.OPEN
-
-    admin_response = _client(admin).post(
-        "/reviews/batch-accept/",
-        data={"task_ids": [theirs.id]},
-        content_type="application/json",
-    )
-    assert admin_response.json()["results"][0]["outcome"] == "accepted"
-    theirs.refresh_from_db()
     assert theirs.state == ReviewTask.State.RESOLVED
-    assert theirs.reviewer_id == admin.user_id
+    assert theirs.reviewer == reviewer.user
 
 
 @pytest.mark.django_db(transaction=True)

@@ -1,4 +1,4 @@
-"""Admin intake-progress page per intake channel (#7)."""
+"""Member intake-progress page per intake channel (#7)."""
 
 from __future__ import annotations
 
@@ -92,8 +92,8 @@ def test_admin_sees_progress_page_and_json(library: SourceLocation) -> None:
 
 
 @pytest.mark.django_db
-def test_progress_page_is_admin_only(library: SourceLocation) -> None:
-    assert _client("member", admin=False).get("/library/intake/").status_code == 403
+def test_progress_page_is_open_to_authenticated_members(library: SourceLocation) -> None:
+    assert _client("member", admin=False).get("/library/intake/").status_code == 200
     anonymous = Client().get("/library/intake/")
     assert anonymous.status_code == 302
 

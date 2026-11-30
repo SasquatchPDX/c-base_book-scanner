@@ -393,46 +393,21 @@ def test_empty_reviewer_genre_choice_survives_backfill_and_automatic_assignment(
 
 
 @pytest.mark.django_db
-def test_admin_genre_edit_marks_book_curated_even_when_emptied(seeded: None) -> None:
-    from django.contrib import admin as django_admin
-    from django.contrib.auth import get_user_model
-    from django.test import RequestFactory
-
-    from ebook_server.core.admin import BookAdmin, BookGenreInline
-
-    book = Book.objects.create(title="Admin curated")
+def test_member_genre_edit_marks_book_curated_even_when_emptied(seeded: None) -> None:
+    book = Book.objects.create(title="Member curated")
     genres.assign_automatic(book, provider_subjects=["Horror"], embedded_subjects=[])
-    link = BookGenre.objects.get(book=book)
-    admin_user = get_user_model().objects.create_superuser("genre-admin", "", "x")
-    request = RequestFactory().post("/")
-    request.user = admin_user
-
-    inline = BookGenreInline(Book, django_admin.site)
-    formset_class = inline.get_formset(request, book)
-    prefix = formset_class.get_default_prefix()
-    data = {
-        f"{prefix}-TOTAL_FORMS": "1",
-        f"{prefix}-INITIAL_FORMS": "1",
-        f"{prefix}-MIN_NUM_FORMS": "0",
-        f"{prefix}-MAX_NUM_FORMS": "1000",
-        f"{prefix}-0-id": str(link.pk),
-        f"{prefix}-0-book": str(book.pk),
-        f"{prefix}-0-genre": str(link.genre_id),
-        f"{prefix}-0-source": link.source,
-        f"{prefix}-0-DELETE": "on",
-    }
-    formset = formset_class(data, instance=book, prefix=prefix)
-    assert formset.is_valid(), formset.errors
-
-    class _Form:
-        instance = book
-
-    BookAdmin(Book, django_admin.site).save_formset(request, _Form(), formset, change=True)
+    member = get_or_create_profile("genre-contributor")
+    client = Client()
+    client.force_login(member.user)
+    edit = f"/library/books/{book.pk}/edit/"
+    revision = client.get(edit).context["form"].initial["revision"]
+    assert client.post(edit, {"title": book.title, "revision": revision}).status_code == 302
 
     book.refresh_from_db()
     assert _links(book) == {}
     assert book.genres_curated_at is not None
-    assert book.genres_curated_by == admin_user
+    assert book.genres_curated_by == member.user
+    assert book.metadata_provenance.get(field="genres").value == []
     assert genres.assign_automatic(book, provider_subjects=["Horror"], embedded_subjects=[]) == []
 
 

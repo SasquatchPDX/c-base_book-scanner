@@ -1,0 +1,23 @@
+{% extends "core/base.html" %}
+{% block title %}Edit metadata · {{ book.title }} · ebooklib{% endblock %}
+{% block content %}
+<div class="narrow">
+  <h1>Edit metadata for {{ book.title }}</h1>
+  <p><a href="{% url 'library-book-detail' book.pk %}?view=html">Back to book</a> · <a href="{% url 'library-book-metadata-history' book.pk %}">Metadata history</a></p>
+  <form method="post" class="action-panel">
+    {% csrf_token %}
+    {{ form.revision }}
+    {{ form.revision.errors }}
+    {{ form.non_field_errors }}
+    {% for field in form.visible_fields %}
+      <div>
+        <label for="{{ field.id_for_label }}">{{ field.label }}</label>
+        {{ field }}
+        {% if field.help_text %}<p id="{{ field.auto_id }}_helptext" class="muted">{{ field.help_text }}</p>{% endif %}
+        {{ field.errors }}
+      </div>
+    {% endfor %}
+    <button type="submit">Save metadata</button>
+  </form>
+</div>
+{% endblock %}

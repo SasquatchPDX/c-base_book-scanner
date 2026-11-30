@@ -15,6 +15,7 @@ from django.db.models import (
     Func,
     OuterRef,
     Q,
+    QuerySet,
     Subquery,
     TextField,
     Value,
@@ -27,7 +28,6 @@ from django.urls import reverse
 
 from . import bulk_identification, identification, intake, review_batch
 from .models import (
-    AppUserProfile,
     MetadataCandidate,
     MetadataSearch,
     ProcessingJob,
@@ -173,15 +173,12 @@ def _matching_source() -> Q:
     return Q(import_job=OuterRef("import_job")) | Q(scan_job=OuterRef("scan_job"))
 
 
-def visible_tasks(profile: AppUserProfile) -> Any:
-    tasks = ReviewTask.objects.filter(state__in=QUEUE_STATES)
-    if profile.role != "admin":
-        tasks = tasks.filter(
-            Q(import_job__uploader=profile.user)
-            | Q(scan_job__operator=profile.user)
-            | Q(processing_job__isnull=False, uploader=profile.user)
-        )
-    return tasks
+def visible_tasks() -> QuerySet[ReviewTask]:
+    return ReviewTask.objects.filter(state__in=QUEUE_STATES)
+
+
+def filters_active(filters: dict[str, Any]) -> bool:
+    return any(value is not None and value != "" for key, value in filters.items() if key != "sort")
 
 
 def _candidates() -> Any:

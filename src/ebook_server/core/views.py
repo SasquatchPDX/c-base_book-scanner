@@ -17,7 +17,7 @@ from uuid import uuid4
 import structlog
 from asgiref.sync import sync_to_async
 from django.conf import settings as django_settings
-from django.contrib.auth.decorators import login_required
+from django.contrib import messages
 from django.core.files.base import File
 from django.db import transaction
 from django.db.models import Count, Prefetch, Q, Sum
@@ -39,6 +39,7 @@ from django.utils.dateparse import parse_datetime
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 from PIL import Image, UnidentifiedImageError
 
+from ebook_server.jobs import ConfiguredQueue, get_queue
 from ebook_server.storage import (
     LocalFilesystemStorage,
     StorageBackend,
@@ -51,6 +52,7 @@ from . import (
     metadata_search,
     ocr,
     scan_artifact_pruning,
+    scan_deletion,
     scan_identification,
     scan_images,
     scan_job_status,
@@ -89,6 +91,7 @@ from .view_helpers import (
     _json_body,
     _request_payload,
     _wants_html,
+    active_member_required,
 )
 from .workspace_events import WorkspaceEventPoller, page_markers
 
@@ -1038,11 +1041,11 @@ def _stage_scan_page_from_existing_version(page: ScanPage) -> tuple[str, int]:
 
 
 def scan_api_login_required(view: Callable[..., Any]) -> Callable[..., Any]:
-    """Like ``login_required`` but API clients get 401 JSON instead of a login redirect.
+    """Like member authentication but API clients get 401 JSON instead of a login redirect.
 
     Browsers (``Accept: text/html`` or ``?view=html``) keep the redirect.
     """
-    redirecting = login_required(view)
+    redirecting = active_member_required(view)
 
     @wraps(view)
     def wrapper(request: HttpRequest, *args: Any, **kwargs: Any) -> Any:
@@ -1054,7 +1057,7 @@ def scan_api_login_required(view: Callable[..., Any]) -> Callable[..., Any]:
 
 
 @require_GET
-@login_required
+@active_member_required
 def stage_job_status(
     request: HttpRequest,
     job_id: str,
@@ -1101,43 +1104,6 @@ def _scan_job_queryset(*, with_open_todo_count: bool = False) -> Any:
             )
         )
     return queryset
-
-
-def _scan_job_transition_allowed(job: ScanJob, target_state: str) -> bool:
-    if target_state == ScanJob.State.CANCELLED:
-        return job.state in scan_lifecycle.PROCESSING_STATES
-    if target_state == ScanJob.State.PAUSED:
-        return job.state in {ScanJob.State.OPEN, ScanJob.State.CAPTURING}
-    if target_state == ScanJob.State.CAPTURING:
-        return job.state in {ScanJob.State.OPEN, ScanJob.State.PAUSED}
-    if target_state == ScanJob.State.COMPLETE:
-        return job.state in {ScanJob.State.OPEN, ScanJob.State.CAPTURING, ScanJob.State.PAUSED}
-    return False
-
-
-def _apply_scan_job_transition(job: ScanJob, target_state: str) -> tuple[bool, str]:
-    """Move ``job`` to ``target_state`` under a row lock; already-there is a no-op success."""
-    if target_state not in dict(ScanJob.State.choices):
-        return False, "invalid state"
-    with transaction.atomic():
-        locked = ScanJob.objects.select_for_update().get(pk=job.pk)
-        if locked.state == target_state:
-            job.state = locked.state
-            job.finished_at = locked.finished_at
-            return True, ""
-        if not _scan_job_transition_allowed(locked, target_state):
-            job.state = locked.state
-            return False, "transition not allowed"
-        locked.state = target_state
-        if target_state in {ScanJob.State.COMPLETE, ScanJob.State.CANCELLED}:
-            locked.finished_at = timezone.now()
-        locked.save(update_fields=["state", "finished_at", "updated_at"])
-        if target_state == ScanJob.State.CANCELLED:
-            # Derived stage files of a cancelled job are not needed any more (#204).
-            scan_artifact_pruning.schedule_scan_job_stage_cleanup(str(locked.pk))
-    job.state = locked.state
-    job.finished_at = locked.finished_at
-    return True, ""
 
 
 def _scan_job_payload(job: ScanJob) -> dict[str, Any]:
@@ -1576,7 +1542,7 @@ def scan_job_workspace_state(request: HttpRequest, job_id: str) -> HttpResponseB
 
 
 @require_GET
-@login_required
+@active_member_required
 def scan_job_editor(request: HttpRequest, job_id: str) -> HttpResponseBase:
     """The ScanTailor editor: stage list, preview canvas and page strip (#195 step 3).
 
@@ -1601,6 +1567,9 @@ def scan_job_editor(request: HttpRequest, job_id: str) -> HttpResponseBase:
         "core/scan_editor.html",
         {
             "job": job,
+            "can_delete": bool(
+                (profile := _active_library_profile(request)) and profile.is_admin()
+            ),
             "pages": _serialize_workspace_pages(job),
             "editable": job.state in scan_lifecycle.PROCESSING_STATES,
             "can_declare_blank": job.state in scan_lifecycle.RESCAN_STATES,
@@ -1619,6 +1588,57 @@ def scan_job_editor(request: HttpRequest, job_id: str) -> HttpResponseBase:
             ],
         },
     )
+
+
+@require_http_methods(["GET", "POST"])
+@scan_api_login_required
+def scan_job_delete(request: HttpRequest, job_id: str) -> HttpResponseBase:
+    profile = _active_library_profile(request)
+    if profile is None or not profile.is_admin():
+        return HttpResponseForbidden()
+    job = ScanJob.objects.filter(pk=job_id).first()
+    if job is None:
+        return HttpResponseNotFound()
+    title = job.provisional_title or "Untitled scan"
+    page_count = job.pages.count()
+    if request.method == "GET":
+        if _wants_html(request):
+            return render(
+                request,
+                "core/scan_confirm_delete.html",
+                {"job": job, "title": title, "page_count": page_count},
+            )
+        return JsonResponse({"job_id": job_id, "title": title, "page_count": page_count})
+
+    payload = _request_payload(request)
+    if payload.get("confirm_job_id") != job_id:
+        return HttpResponseBadRequest("Confirm the scan job's ID before deleting it.")
+    if _coerce_int(payload.get("page_count"), minimum=0) != page_count:
+        return HttpResponse("Page count changed. Reload the confirmation.", status=409)
+    if job.state == ScanJob.State.FINALIZING:
+        return HttpResponse("Wait until scan finalization finishes.", status=409)
+
+    queue = get_queue()
+    if isinstance(queue, ConfiguredQueue):
+        try:
+            queued = queue.enqueue(
+                scan_deletion.delete_scan_job, job_id, profile.user_id, page_count
+            )
+        except Exception:
+            logger.exception("scan_job_deletion_enqueue_failed", scan_job_id=job_id)
+            return HttpResponse("Scan deletion could not be queued.", status=503)
+        if not _wants_html(request):
+            return JsonResponse({"job_id": job_id, "deletion_job_id": queued.id}, status=202)
+        messages.info(request, f"Deletion queued for {title}.")
+    else:
+        try:
+            deleted = scan_deletion.delete_scan_job(job_id, profile.user_id, page_count)
+        except scan_deletion.ScanDeletionError as exc:
+            return HttpResponse(str(exc), status=409)
+        if not _wants_html(request):
+            return JsonResponse({"job_id": job_id, "deleted": deleted})
+        messages.success(request, f"Deleted {title}.")
+    return redirect(f"{reverse('scan-jobs')}?view=html")
 
 
 def _finish_book_hint(job: ScanJob, opf_metadata: dict[str, Any] | None) -> str:
@@ -1663,7 +1683,7 @@ EDITOR_STAGE_HINTS: Final[dict[str, str]] = {
 
 
 @require_GET
-@login_required
+@active_member_required
 async def scan_job_workspace_events(
     request: HttpRequest,
     job_id: str,
@@ -2924,7 +2944,7 @@ def scan_page_thumbnail(
 
 
 @require_GET
-@login_required
+@active_member_required
 def scan_job_portal_link(request: HttpRequest, job_id: str) -> HttpResponseBase:
     """``/j/<job_id>`` (contract §9): the scanner's QR code. Login, then the editor.
 
@@ -2969,44 +2989,6 @@ def raw_scans(request: HttpRequest) -> HttpResponseBase:
             "count": len(summaries),
         }
     )
-
-
-@require_POST
-@scan_api_login_required
-def scan_job_pause(
-    request: HttpRequest,
-    job_id: str,
-) -> JsonResponse | HttpResponseNotFound | HttpResponseBadRequest | HttpResponseForbidden:
-    del request
-    if normalize_scan_job_id(job_id) is None:
-        return HttpResponseBadRequest("invalid job id")
-    try:
-        job = ScanJob.objects.get(pk=job_id)
-    except (ScanJob.DoesNotExist, ValueError):
-        return HttpResponseNotFound()
-    ok, reason = _apply_scan_job_transition(job, ScanJob.State.PAUSED)
-    if not ok:
-        return HttpResponseBadRequest(reason)
-    return JsonResponse({"job_id": str(job.id), "state": job.state})
-
-
-@require_POST
-@scan_api_login_required
-def scan_job_resume(
-    request: HttpRequest,
-    job_id: str,
-) -> JsonResponse | HttpResponseNotFound | HttpResponseBadRequest | HttpResponseForbidden:
-    del request
-    if normalize_scan_job_id(job_id) is None:
-        return HttpResponseBadRequest("invalid job id")
-    try:
-        job = ScanJob.objects.get(pk=job_id)
-    except (ScanJob.DoesNotExist, ValueError):
-        return HttpResponseNotFound()
-    ok, reason = _apply_scan_job_transition(job, ScanJob.State.CAPTURING)
-    if not ok:
-        return HttpResponseBadRequest(reason)
-    return JsonResponse({"job_id": str(job.id), "state": job.state})
 
 
 @require_POST
@@ -3157,25 +3139,6 @@ def scan_finalization_job_status(
             },
         )
     return JsonResponse(payload)
-
-
-@require_POST
-@scan_api_login_required
-def scan_job_cancel(
-    request: HttpRequest,
-    job_id: str,
-) -> JsonResponse | HttpResponseNotFound | HttpResponseBadRequest | HttpResponseForbidden:
-    del request
-    if normalize_scan_job_id(job_id) is None:
-        return HttpResponseBadRequest("invalid job id")
-    try:
-        job = ScanJob.objects.get(pk=job_id)
-    except (ScanJob.DoesNotExist, ValueError):
-        return HttpResponseNotFound()
-    ok, reason = _apply_scan_job_transition(job, ScanJob.State.CANCELLED)
-    if not ok:
-        return HttpResponseBadRequest(reason)
-    return JsonResponse({"job_id": str(job.id), "state": job.state})
 
 
 def _multipart_data(request: HttpRequest) -> tuple[Any, Any]:

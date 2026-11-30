@@ -155,34 +155,17 @@ def test_duplicate_and_failed_uploads_leave_no_orphan_files(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_first_upload_moves_open_to_capturing_and_transitions_are_idempotent() -> None:
+def test_first_upload_starts_capture_and_web_lifecycle_routes_are_gone() -> None:
     client, job = _create_scan_job("capture-state")
     assert job.state == ScanJob.State.OPEN
     assert _post_page(client, job, _png_for(b"s")).status_code == 201
     job.refresh_from_db()
     assert job.state == ScanJob.State.CAPTURING
 
-    for _ in range(2):
-        paused = client.post(f"/scan/jobs/{job.id}/pause/")
-        assert paused.status_code == 200
-        assert paused.json()["state"] == "paused"
-    for _ in range(2):
-        resumed = client.post(f"/scan/jobs/{job.id}/resume/")
-        assert resumed.status_code == 200
-        assert resumed.json()["state"] == "capturing"
-    for _ in range(2):
-        cancelled = client.post(f"/scan/jobs/{job.id}/cancel/")
-        assert cancelled.status_code == 200
-        assert cancelled.json()["state"] == "cancelled"
-
-
-@pytest.mark.django_db(transaction=True)
-def test_pause_cannot_overwrite_finalizing() -> None:
-    client, job = _create_scan_job("capture-finalizing")
-    ScanJob.objects.filter(pk=job.pk).update(state=ScanJob.State.FINALIZING)
-    assert client.post(f"/scan/jobs/{job.id}/pause/").status_code == 400
+    for action in ("pause", "resume", "cancel"):
+        assert client.post(f"/scan/jobs/{job.id}/{action}/").status_code == 404
     job.refresh_from_db()
-    assert job.state == ScanJob.State.FINALIZING
+    assert job.state == ScanJob.State.CAPTURING
 
 
 @pytest.mark.django_db(transaction=True)

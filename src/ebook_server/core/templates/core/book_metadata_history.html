@@ -1,0 +1,35 @@
+{% extends "core/base.html" %}
+{% block title %}Metadata history · {{ book.title }} · ebooklib{% endblock %}
+{% block content %}
+<div class="narrow">
+  <h1>Metadata history for {{ book.title }}</h1>
+  <p><a href="{% url 'library-book-detail' book.pk %}?view=html">Back to book</a> · <a href="{% url 'library-book-metadata-edit' book.pk %}">Edit metadata</a></p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% for row in rows %}
+    <article class="action-panel">
+      <h2>{{ row.field_label }}</h2>
+      <p class="muted"><time datetime="{{ row.change.created_at|date:'c' }}">{{ row.change.created_at }}</time> · {% if row.change.user %}{{ row.change.user.get_username }}{% else %}{{ row.change.get_source_display }}{% endif %}</p>
+      <dl class="metadata">
+        <div><dt>Previous value</dt><dd>{{ row.previous|default:"(empty)"|linebreaksbr }}</dd></div>
+        <div><dt>New value</dt><dd>{{ row.current|default:"(empty)"|linebreaksbr }}</dd></div>
+      </dl>
+      {% if row.can_revert %}
+        <form method="post" action="{% url 'library-book-metadata-revert' book.pk row.change.pk %}">
+          {% csrf_token %}
+          <input type="hidden" name="revision" value="{{ revision }}">
+          <button type="submit" class="secondary">Restore previous {{ row.field_label }}</button>
+        </form>
+      {% endif %}
+    </article>
+  {% empty %}
+    <p>No metadata changes have been recorded.</p>
+  {% endfor %}
+  {% if page.has_other_pages %}
+    <nav aria-label="Metadata history pages">
+      {% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Previous</a>{% endif %}
+      Page {{ page.number }} of {{ page.paginator.num_pages }}
+      {% if page.has_next %}<a href="?page={{ page.next_page_number }}">Next</a>{% endif %}
+    </nav>
+  {% endif %}
+</div>
+{% endblock %}

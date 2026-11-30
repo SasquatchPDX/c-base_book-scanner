@@ -869,6 +869,3 @@ def test_captured_job_accepts_processing_but_not_new_pages(key: str, member: Cli
     rescan = member.post(f"/scan/pages/{page.id}/rescan/", data={"reason": "skewed"})
     assert rescan.status_code == 201
     assert _status(key).json()["open_rescans"] == 1
-    cancel = member.post(f"/scan/jobs/{JOB_ID}/cancel/")
-    assert cancel.status_code == 200
-    assert ScanJob.objects.get(pk=JOB_ID).state == ScanJob.State.CANCELLED

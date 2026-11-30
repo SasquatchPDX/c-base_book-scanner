@@ -15,12 +15,11 @@ from django.conf import settings
 from django.contrib.auth.models import User
 from django.core.cache import cache
 from django.db import IntegrityError, transaction
-from django.db.models import Count, Max, Q, Sum
+from django.db.models import Count, Max, Sum
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 
 from .models import (
-    AppUserProfile,
     ContributionEvent,
     ContributionKind,
     ContributionMonthlyTotal,
@@ -867,16 +866,12 @@ def scorecard(user: User, *, now: datetime | None = None) -> dict[str, Any]:
     }
 
 
-def open_work_for(profile: AppUserProfile) -> int:
-    """Open review tasks this member is allowed to resolve (what they could pick up)."""
-    tasks = ReviewTask.objects.filter(
+def open_review_count() -> int:
+    """Open metadata reviews every active member can pick up."""
+    return ReviewTask.objects.filter(
         state__in=[ReviewTask.State.OPEN, ReviewTask.State.CLAIMED],
-    )
-    if not profile.is_admin():
-        tasks = tasks.filter(
-            Q(import_job__uploader=profile.user) | Q(scan_job__operator=profile.user),
-        )
-    return tasks.count()
+        processing_job__isnull=True,
+    ).count()
 
 
 def collective_stats(*, now: datetime | None = None) -> dict[str, Any]:

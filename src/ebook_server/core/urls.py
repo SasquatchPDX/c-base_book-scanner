@@ -6,6 +6,7 @@ from django.urls import path, register_converter
 from django.views.generic import RedirectView
 
 from . import (
+    book_metadata_views,
     contributions_views,
     health_views,
     intake_views,
@@ -40,6 +41,21 @@ urlpatterns = [
         "library/books/<int:book_id>/",
         library_views.library_book_detail,
         name="library-book-detail",
+    ),
+    path(
+        "library/books/<int:book_id>/edit/",
+        book_metadata_views.book_metadata_edit,
+        name="library-book-metadata-edit",
+    ),
+    path(
+        "library/books/<int:book_id>/history/",
+        book_metadata_views.book_metadata_history,
+        name="library-book-metadata-history",
+    ),
+    path(
+        "library/books/<int:book_id>/history/<int:change_id>/revert/",
+        book_metadata_views.book_metadata_revert,
+        name="library-book-metadata-revert",
     ),
     path(
         "library/books/<int:book_id>/download/",
@@ -133,24 +149,14 @@ urlpatterns = [
         name="scan-job-upload-log",
     ),
     path(
-        "scan/jobs/<scan_job_id:job_id>/pause/",
-        views.scan_job_pause,
-        name="scan-job-pause",
-    ),
-    path(
-        "scan/jobs/<scan_job_id:job_id>/resume/",
-        views.scan_job_resume,
-        name="scan-job-resume",
-    ),
-    path(
         "scan/jobs/<scan_job_id:job_id>/finish/",
         views.scan_job_finish,
         name="scan-job-finish",
     ),
     path(
-        "scan/jobs/<scan_job_id:job_id>/cancel/",
-        views.scan_job_cancel,
-        name="scan-job-cancel",
+        "scan/jobs/<scan_job_id:job_id>/delete/",
+        views.scan_job_delete,
+        name="scan-job-delete",
     ),
     path(
         "scan/jobs/<scan_job_id:job_id>/todos/",
@@ -236,7 +242,6 @@ urlpatterns = [
         views.scan_identification_job_status,
         name="scan-identification-job-status",
     ),
-    path("admin-only/", member_views.admin_only, name="admin-only"),
     path("imports/upload/", intake_views.upload_file, name="imports-upload"),
     path("imports/<uuid:job_id>/", intake_views.import_status, name="imports-status"),
     path("reviews/", review_views.review_queue, name="review-queue"),

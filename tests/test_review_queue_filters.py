@@ -96,7 +96,7 @@ def test_untrusted_return_reference_cannot_redirect_away_from_review_queue() -> 
     assert response["Location"] == "/reviews/"
 
 
-def test_facet_counts_and_evidence_filters_only_use_visible_tasks() -> None:
+def test_facet_counts_and_evidence_filters_exclude_closed_tasks() -> None:
     owner = get_or_create_profile("evidence-owner")
     other_owner = get_or_create_profile("evidence-other")
     source = SourceLocation.objects.create(name="Shared books", root_path="D:/private-books")
@@ -105,7 +105,7 @@ def test_facet_counts_and_evidence_filters_only_use_visible_tasks() -> None:
     tie = _make_task(owner.user, "tied", [0.90, 0.85], source_location=source)
     empty = _make_task(owner.user, "unknown", [])
     hidden = _make_task(other_owner.user, "hidden", [0.95], source_location=private)
-    hidden.state = ReviewTask.State.CLAIMED
+    hidden.state = ReviewTask.State.RESOLVED
     hidden.task_type = ReviewTask.TaskType.QUALITY_REVIEW
     hidden.save(update_fields=["state", "task_type"])
     match.inferred_authors = ["Edna Historical"]

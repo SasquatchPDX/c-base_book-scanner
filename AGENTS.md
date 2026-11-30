@@ -193,7 +193,8 @@ Reviewer actions should include:
 - merge with existing Book
 - leave/mark unidentified
 
-Admins can resolve all tasks. Normal users may be allowed to resolve their own uploads.
+All active members can open and resolve metadata reviews. Worker-failure recovery
+is available to the requester and admins.
 
 ## Storage Rules
 
@@ -237,7 +238,8 @@ Can:
 - upload
 - download
 - request conversions
-- participate in permitted scan/review workflows
+- process scan pages, request rescans, and finish cleaned books
+- resolve metadata reviews, correct library metadata, and view intake progress
 
 Cannot:
 
@@ -251,9 +253,9 @@ Additionally can:
 
 - ban/disable users locally
 - delete files/book records where appropriate
+- delete scan jobs and their working files while retaining published books
 - manage source paths
 - manage storage/configuration
-- resolve all review tasks
 
 LDAP remains the authentication authority; local state may hold application roles and bans.
 

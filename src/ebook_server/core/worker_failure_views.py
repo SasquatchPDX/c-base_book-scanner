@@ -6,7 +6,6 @@ import json
 from typing import Any
 from uuid import UUID
 
-from django.contrib.auth.decorators import login_required
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse
 from django.shortcuts import redirect, render
@@ -15,6 +14,7 @@ from django.views.decorators.http import require_POST
 
 from . import review_queue, worker_failures
 from .models import ProcessingJob, ReviewTask
+from .view_helpers import active_member_required
 
 JOB_ROUTES: dict[str, str] = {
     ProcessingJob.JobType.CONVERSION: "conversion-job-status",
@@ -57,6 +57,7 @@ def detail(request: HttpRequest, task: ReviewTask) -> HttpResponseBase:
         "attempts": attempts,
         "latest": latest,
         "can_recover": open_task
+        and worker_failures.permitted(task, request.user)
         and claim_permits_action
         and latest is not None
         and latest.state == ProcessingJob.JobState.FAILED,
@@ -90,7 +91,7 @@ def detail(request: HttpRequest, task: ReviewTask) -> HttpResponseBase:
 
 
 @require_POST
-@login_required
+@active_member_required
 def recover(request: HttpRequest, task_id: int) -> HttpResponseBase:
     try:
         task = ReviewTask.objects.get(pk=task_id)
