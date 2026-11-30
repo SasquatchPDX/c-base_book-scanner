@@ -7,6 +7,7 @@ test("an owner acknowledges a failed worker without losing the original", async 
   await page.getByLabel("Password").fill("leela");
   await page.getByRole("button", { name: "Sign in" }).click();
   await page.goto("/reviews/?view=html");
+  await page.getByText("More filters", { exact: true }).click();
   await page.getByRole("combobox", { name: "Task type", exact: true }).selectOption("worker_failure");
   await page.getByRole("button", { name: "Apply filters" }).click();
   await page.getByRole("link", { name: /Browser Worker Recovery/ }).click();
@@ -14,7 +15,8 @@ test("an owner acknowledges a failed worker without losing the original", async 
   await expect(page.getByRole("heading", { name: "Attempt 1 · failed" })).toBeVisible();
   await page.getByRole("button", { name: "Acknowledge failure", exact: true }).click();
   await expect(page.locator(".status")).toHaveText("Resolved");
-  await page.getByRole("link", { name: "Worker failure queue" }).click();
+  await page.getByRole("link", { name: "Back to the review queue" }).click();
+  await expect(page).toHaveURL(/task_type=worker_failure/);
   await expect(page.getByRole("link", { name: /Browser Worker Recovery/ })).toHaveCount(0);
 
   await page.goto("/library/books/?view=html&q=Browser%20Worker%20Recovery");
