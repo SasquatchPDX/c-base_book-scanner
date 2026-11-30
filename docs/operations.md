@@ -1520,14 +1520,33 @@ address for your deployment.
 Large source imports create many review tasks. The review queue
 (`/reviews/?view=html`, or `GET /reviews/` as JSON) supports this work:
 
-- Filters: `source` (`upload`, `scan`, or a `SourceLocation` id), `state`
-  (`open`/`claimed`), `min_score`/`max_score` on the top candidate's confidence
-  (0–1), and `has_candidates` (`yes`/`no`).
+- Browse by `source` (`upload`, `scan`, or a `SourceLocation` id), `task_type`,
+  or `state` (`open`/`claimed`). The browser shows values present in reviews
+  you can access, with counts across those reviews.
+- Use `q` to search inferred titles, authors, and filenames. Narrow by file
+  `format`, detected `language`, a `path` fragment below the source root,
+  `multipart=yes`, or the persisted auto-accept `reason` shown in the blocker
+  selector.
+- Use `confidence=high` for 0.90 and above, `middle` for 0.75 to below 0.90,
+  `low` for below 0.75, `none` for no candidates, or `batch` for the
+  configured batch score and clear-lead rules. Exact `min_score`, `max_score`,
+  and `has_candidates` (`yes`/`no`) filters also work.
+- Filter the latest applied search by `coverage=incomplete`, `failed`, or
+  `complete` and by `searched_since` (YYYY-MM-DD, inclusive). Complete coverage
+  means all currently configured providers answered with results or no results.
+  Failed coverage includes provider errors, skips and quota failures.
+  `reidentification` describes the current search job (`queued`,
+  `waiting_for_quota`, `running`, `done`, or `failed`).
 - Sorting: `sort=-created` (default), `created`, `-confidence`, `confidence`;
   tasks without candidates sort last.
 - Pagination: `page` and `page_size` (default
   `BOOK_SCANNER_REVIEW_QUEUE_PAGE_SIZE`, 50; capped at 200). JSON responses
   carry `count` (all matching tasks), `page`, `num_pages` and `page_size`.
+
+Opening a task from a filtered browser queue carries the filters, sort order,
+page size and page through its actions. After a decision or when choosing
+**Back to the review queue**, the queue uses those settings and falls back to
+the last available page if the original page has emptied.
 
 Selecting tasks and choosing **Accept top candidate for selected** posts to
 `POST /reviews/batch-accept/` (`task_ids` as repeated form fields or a JSON list;

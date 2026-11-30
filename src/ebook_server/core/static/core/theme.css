@@ -120,3 +120,22 @@ pre,.editor-message{background:var(--surface-2);color:var(--ink)}
 .st-strip-item:hover{background:#1c2660}
 .st-strip-item.selected{background:#1b3a7a}
 .st-strip-footer select,.st-strip-thumb{background:#070a1d}
+
+.review-queue-filters > details {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+.review-queue-filters summary {
+  cursor: pointer;
+}
+.review-advanced-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  align-items: end;
+  gap: 14px;
+  margin-top: 14px;
+}
+.review-advanced-filters .checkbox {
+  justify-content: start;
+  min-height: 2.5rem;
+}

@@ -4,17 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime
-from decimal import Decimal
-from typing import Any, Final, cast
-from urllib.parse import urlencode
+from typing import Any, cast
 
 import structlog
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
-from django.db.models import F, OuterRef, Q, Subquery
-from django.db.models.functions import Coalesce
 from django.http import (
     HttpRequest,
     HttpResponseBadRequest,
@@ -24,6 +20,7 @@ from django.http import (
 )
 from django.http.response import HttpResponseBase
 from django.shortcuts import redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.http import require_GET, require_POST
 
@@ -43,6 +40,9 @@ from . import (
     scanner_opf,
     worker_failure_views,
 )
+from . import (
+    review_queue as queue_filters,
+)
 from .models import (
     AppUserProfile,
     Book,
@@ -54,7 +54,6 @@ from .models import (
     ProcessingJob,
     ReviewDecisionCorrection,
     ReviewTask,
-    SourceLocation,
 )
 from .view_helpers import (
     _active_library_profile,
@@ -260,8 +259,11 @@ def _review_action_response(
     task_id: int | None = None,
 ) -> HttpResponseBase:
     if _wants_html(request):
+        queue_query = queue_filters.return_querystring(request)
         if task_id is not None:
-            return redirect("review-detail", task_id=task_id)
+            return redirect(queue_filters.detail_url(task_id, queue_query))
+        if queue_query:
+            return redirect(queue_filters.return_url(queue_query))
         return redirect("review-queue")
     return JsonResponse(payload)
 
@@ -464,131 +466,6 @@ def _build_manual_book_from_payload(payload: dict[str, Any]) -> Book:
     )
 
 
-REVIEW_QUEUE_SORTS: Final = {
-    "-created": ("-created_at", "-id"),
-    "created": ("created_at", "id"),
-    "-confidence": ("-top_score", "-created_at"),
-    "confidence": ("top_score", "-created_at"),
-}
-REVIEW_QUEUE_STATES: Final = (ReviewTask.State.OPEN, ReviewTask.State.CLAIMED)
-
-
-def _parse_score(raw: str | None) -> float | None:
-    if raw is None or not raw.strip():
-        return None
-    try:
-        value = float(raw)
-    except ValueError:
-        return None
-    if not 0.0 <= value <= 1.0:  # also rejects NaN
-        return None
-    return value
-
-
-def _review_queue_queryset(profile: AppUserProfile) -> Any:
-    """Open/claimed review tasks visible to ``profile``, annotated with their top score."""
-
-    def top_score(candidates: Any) -> Subquery:
-        return Subquery(
-            candidates.filter(superseded_at__isnull=True).order_by("-score").values("score")[:1]
-        )
-
-    tasks = (
-        ReviewTask.objects.select_related(
-            "import_job",
-            "import_job__uploader",
-            "import_job__source_location",
-            "scan_job",
-            "scan_job__operator",
-            "processing_job",
-        )
-        .filter(state__in=REVIEW_QUEUE_STATES)
-        .annotate(
-            top_score=Coalesce(
-                top_score(MetadataCandidate.objects.filter(import_job=OuterRef("import_job"))),
-                top_score(MetadataCandidate.objects.filter(scan_job=OuterRef("scan_job"))),
-            ),
-        )
-    )
-    if profile.role != "admin":
-        tasks = tasks.filter(
-            Q(import_job__uploader=profile.user)
-            | Q(scan_job__operator=profile.user)
-            | Q(processing_job__isnull=False, uploader=profile.user)
-        )
-    return tasks
-
-
-def _review_queue_filters(request: HttpRequest) -> dict[str, Any]:
-    task_type = request.GET.get("task_type", "").strip()
-    if task_type not in ReviewTask.TaskType.values:
-        task_type = ""
-    state = request.GET.get("state", "").strip()
-    if state not in {choice.value for choice in REVIEW_QUEUE_STATES}:
-        state = ""
-    has_candidates = request.GET.get("has_candidates", "").strip().lower()
-    if has_candidates not in {"yes", "no"}:
-        has_candidates = ""
-    sort = request.GET.get("sort", "-created").strip()
-    if sort not in REVIEW_QUEUE_SORTS:
-        sort = "-created"
-    source = request.GET.get("source", "").strip()
-    if source not in {"upload", "scan"} and not source.isdigit():
-        source = ""
-    return {
-        "task_type": task_type,
-        "source": source,
-        "state": state,
-        "min_score": _parse_score(request.GET.get("min_score")),
-        "max_score": _parse_score(request.GET.get("max_score")),
-        "has_candidates": has_candidates,
-        "sort": sort,
-    }
-
-
-def _apply_review_queue_filters(tasks: Any, filters: dict[str, Any]) -> Any:
-    if filters["task_type"]:
-        tasks = tasks.filter(task_type=filters["task_type"])
-    source = filters["source"]
-    if source == "upload":
-        tasks = tasks.filter(import_job__isnull=False, import_job__source_location__isnull=True)
-    elif source == "scan":
-        tasks = tasks.filter(scan_job__isnull=False)
-    elif source:
-        tasks = tasks.filter(import_job__source_location_id=int(source))
-    if filters["state"]:
-        tasks = tasks.filter(state=filters["state"])
-    if filters["min_score"] is not None:
-        tasks = tasks.filter(top_score__gte=Decimal(str(filters["min_score"])))
-    if filters["max_score"] is not None:
-        tasks = tasks.filter(top_score__lte=Decimal(str(filters["max_score"])))
-    if filters["has_candidates"] == "yes":
-        tasks = tasks.filter(top_score__isnull=False)
-    elif filters["has_candidates"] == "no":
-        tasks = tasks.filter(top_score__isnull=True)
-    ordering: list[Any] = []
-    for field in REVIEW_QUEUE_SORTS[filters["sort"]]:
-        if field == "top_score":
-            ordering.append(F("top_score").asc(nulls_last=True))
-        elif field == "-top_score":
-            ordering.append(F("top_score").desc(nulls_last=True))
-        else:
-            ordering.append(field)
-    return tasks.order_by(*ordering)
-
-
-def _review_queue_querystring(filters: dict[str, Any], page_size: int) -> str:
-    """Filter state for pagination links, so paging never drops the active filters."""
-    params: dict[str, str] = {"view": "html", "page_size": str(page_size)}
-    for key in ("source", "state", "has_candidates", "sort", "task_type"):
-        if filters[key]:
-            params[key] = filters[key]
-    for key in ("min_score", "max_score"):
-        if filters[key] is not None:
-            params[key] = f"{filters[key]:g}"
-    return urlencode(params)
-
-
 @require_GET
 @login_required
 def review_queue(request: HttpRequest) -> HttpResponseBase:
@@ -596,13 +473,15 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
     if profile is None or profile.is_disabled:
         return HttpResponseForbidden()
 
-    filters = _review_queue_filters(request)
-    tasks = _apply_review_queue_filters(_review_queue_queryset(profile), filters)
-
-    page_size = min(
-        _as_positive_int(request.GET.get("page_size"), review_batch.queue_page_size()),
-        review_batch.MAX_QUEUE_PAGE_SIZE,
+    filters = queue_filters.filters_from(request.GET)
+    visible_tasks = queue_filters.visible_tasks(profile)
+    tasks = queue_filters.apply_filters(visible_tasks, filters).select_related(
+        "import_job__uploader",
+        "import_job__source_location",
+        "scan_job__operator",
+        "processing_job",
     )
+    page_size = queue_filters.page_size_from(request.GET)
     paginator = Paginator(tasks, page_size)
     page_object = paginator.get_page(_as_positive_int(request.GET.get("page"), 1))
 
@@ -646,6 +525,7 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
     row_by_task = {row["task"].id: row for row in rows}
     group_rows = [{**row_by_task[group.primary.id], "group": group} for group in groups]
     if _wants_html(request):
+        return_to = queue_filters.queue_querystring(filters, page_size, page=page_object.number)
         return render(
             request,
             "core/review_queue.html",
@@ -655,9 +535,13 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
                 "count": paginator.count,
                 "page_object": page_object,
                 "filters": filters,
-                "querystring": _review_queue_querystring(filters, page_size),
-                "source_locations": SourceLocation.objects.order_by("name"),
-                "task_types": ReviewTask.TaskType.choices,
+                "querystring": queue_filters.queue_querystring(filters, page_size),
+                "detail_querystring": queue_filters.detail_querystring(return_to),
+                "review_return_to": return_to,
+                "facets": queue_filters.facets(visible_tasks),
+                "coverage_choices": queue_filters.COVERAGE,
+                "reidentification_choices": queue_filters.REIDENTIFICATION,
+                "page_size": page_size,
                 "batch_min_score": min_score,
                 "batch_ambiguity_margin": margin,
                 "batch_max_tasks": review_batch.batch_max_tasks(),
@@ -855,6 +739,7 @@ def review_detail(request: HttpRequest, task_id: str) -> HttpResponseBase:
                 "llm_candidate_ids": _llm_candidate_ids(task),
                 "scanner_opf_review": scanner_opf_review,
                 **search_context,
+                **queue_filters.navigation(request),
             },
         )
     return JsonResponse(payload)
@@ -1055,7 +940,7 @@ def _batch_accept_one(
             if not _can_manage_review_task(profile, task):
                 return {**result, "outcome": "forbidden"}
             result["title"] = task.inferred_title or task.source_filename
-            if task.state not in REVIEW_QUEUE_STATES:
+            if task.state not in queue_filters.QUEUE_STATES:
                 return {**result, "outcome": "closed"}
             if task.task_type == ReviewTask.TaskType.MULTIPART_WORK:
                 return {
@@ -1133,7 +1018,7 @@ def review_batch_accept(request: HttpRequest) -> HttpResponseBase:
     payload = _request_payload(request)
     raw_min_score = payload.get("min_score")
     min_score = review_batch.effective_min_score(
-        _parse_score(str(raw_min_score)) if raw_min_score is not None else None,
+        queue_filters.parse_score(str(raw_min_score)) if raw_min_score is not None else None,
     )
     margin = review_batch.batch_ambiguity_margin()
 
@@ -1165,7 +1050,11 @@ def review_batch_accept(request: HttpRequest) -> HttpResponseBase:
         "results": results,
     }
     if _wants_html(request):
-        return render(request, "core/review_batch_result.html", response_payload)
+        return render(
+            request,
+            "core/review_batch_result.html",
+            {**response_payload, **queue_filters.navigation(request)},
+        )
     return JsonResponse(response_payload)
 
 
@@ -1292,7 +1181,9 @@ def _queue_review_search(
         task.save(update_fields=["state", "updated_at"])
         if _wants_html(request):
             messages.warning(request, f"{busy_prefix} {exc}.")
-            return redirect("review-detail", task_id=task.id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
         return JsonResponse({"task_id": str(task.id), "error": str(exc)}, status=409)
     except (
         review_identification.ReviewIdentificationError,
@@ -1302,12 +1193,16 @@ def _queue_review_search(
         task.save(update_fields=["state", "updated_at"])
         if _wants_html(request):
             messages.error(request, f"The search could not be started: {exc}")
-            return redirect("review-detail", task_id=task.id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
         return HttpResponseBadRequest(str(exc))
 
     if _wants_html(request):
         # The review page shows the search while it runs and its outcome afterwards.
-        return redirect("review-detail", task_id=task.id)
+        return redirect(
+            queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+        )
     return JsonResponse(
         {
             "task_id": str(task.id),
@@ -1349,8 +1244,12 @@ def review_ask_llm(
             ProcessingJob.JobState.SUCCESS,
             ProcessingJob.JobState.FAILED,
         }:
-            return redirect("review-detail", task_id=task.id)
-        return redirect("llm-identification-job-status", job_id=processing_job.job_id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
+        status_url = reverse("llm-identification-job-status", args=[processing_job.job_id])
+        querystring = queue_filters.detail_querystring(queue_filters.return_querystring(request))
+        return redirect(f"{status_url}?{querystring}")
     return JsonResponse(
         {
             "task_id": str(task.id),
@@ -1386,11 +1285,20 @@ def llm_identification_job_status(
         return HttpResponseForbidden()
     if _wants_html(request):
         if job.state in {ProcessingJob.JobState.SUCCESS, ProcessingJob.JobState.FAILED}:
-            return redirect("review-detail", task_id=task.id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
         return render(
             request,
             "core/processing_job.html",
-            {"job": job, "payload": payload, "kind": "AI identification assist"},
+            {
+                "job": job,
+                "payload": payload,
+                "kind": "AI identification assist",
+                "review_detail_url": queue_filters.detail_url(
+                    task.pk, queue_filters.return_querystring(request)
+                ),
+            },
         )
     return JsonResponse(payload)
 
@@ -1443,7 +1351,9 @@ def review_isbn_lookup(
         message = "enter one valid ISBN-10 or ISBN-13 (the check digit did not match)"
         if _wants_html(request):
             messages.error(request, f"ISBN lookup not started: {message}.")
-            return redirect("review-detail", task_id=task.id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
         return HttpResponseBadRequest(message)
     return _queue_review_search(
         request,
@@ -1481,7 +1391,9 @@ def review_identification_job_status(
         return HttpResponseForbidden()
     if _wants_html(request):
         if job.state == ProcessingJob.JobState.SUCCESS:
-            return redirect("review-detail", task_id=task.id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
         return render(
             request,
             "core/processing_job.html",
@@ -1584,7 +1496,7 @@ def review_manual_entry(
         book=book,
         reviewer=profile.user,
         decision=cast(str, ReviewTask.Decision.MANUAL_ENTRY),
-        decision_payload=payload,
+        decision_payload={key: value for key, value in payload.items() if key != "return_to"},
     )
     contributions.record_review_resolution(task)
     return _review_action_response(
@@ -1644,7 +1556,9 @@ def review_scanner_opf(request: HttpRequest, task_id: str) -> HttpResponseBase:
         # the refreshed review (form error on the page, 409 for API clients).
         if _wants_html(request):
             messages.error(request, str(exc))
-            return redirect("review-detail", task_id=task.id)
+            return redirect(
+                queue_filters.detail_url(task.pk, queue_filters.return_querystring(request))
+            )
         task.refresh_from_db()
         context = scanner_opf.review_context(task)
         return JsonResponse(

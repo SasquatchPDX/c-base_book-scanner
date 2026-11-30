@@ -13,7 +13,7 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.views.decorators.http import require_POST
 
-from . import worker_failures
+from . import review_queue, worker_failures
 from .models import ProcessingJob, ReviewTask
 
 JOB_ROUTES: dict[str, str] = {
@@ -69,7 +69,11 @@ def detail(request: HttpRequest, task: ReviewTask) -> HttpResponseBase:
         },
     }
     if wants_html(request):
-        return render(request, "core/worker_failure_review.html", payload)
+        return render(
+            request,
+            "core/worker_failure_review.html",
+            {**payload, **review_queue.navigation(request)},
+        )
     return JsonResponse(
         {
             "id": str(task.pk),
@@ -118,7 +122,9 @@ def recover(request: HttpRequest, task_id: int) -> HttpResponseBase:
     except worker_failures.RecoveryError as exc:
         return HttpResponse(str(exc), status=409, content_type="text/plain; charset=utf-8")
     if wants_html(request):
-        return redirect(f"{reverse('review-detail', args=[task_id])}?view=html")
+        return redirect(
+            review_queue.detail_url(task_id, review_queue.return_querystring(request), html=True)
+        )
     task = ReviewTask.objects.get(pk=task_id)
     return JsonResponse(
         {"task_id": str(task_id), "job_id": str(result.job_id), "state": task.state}

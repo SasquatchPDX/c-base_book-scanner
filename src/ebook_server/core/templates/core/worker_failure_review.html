@@ -17,13 +17,13 @@
   {% endfor %}
   {% if can_recover %}
   <form method="post" action="{% url 'review-worker-recovery' task.id %}">
-    {% csrf_token %}
+    {% csrf_token %}{% include "core/partials/review_return_to.html" %}
     <input type="hidden" name="expected_job_id" value="{{ latest.job_id }}">
     <button type="submit" name="action" value="retry">Retry job</button>
     <button type="submit" class="secondary" name="action" value="acknowledge">Acknowledge failure</button>
   </form>
   {% elif retry_active %}<p role="status">A retry is queued or running. Reload this task to see its outcome.</p>
   {% else %}<p>{{ task.decision_notes }}</p>{% endif %}
-  <p><a href="{% url 'review-queue' %}?view=html&amp;task_type=worker_failure">Worker failure queue</a></p>
+  <p><a href="{{ review_queue_url }}">Back to the review queue</a></p>
 </div>
 {% endblock %}
