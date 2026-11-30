@@ -114,7 +114,7 @@ def test_finishing_unlinked_scan_routes_to_identification_review(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_scan_review_is_limited_to_operator_or_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_member_can_resolve_another_operators_scan_review(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(identification, "_provider_instances", lambda: [_ScanMetadataProvider()])
     owner_client, scan_job = _scan_client("scan-review-owner")
     response = owner_client.post(f"/scan/jobs/{scan_job.id}/identify/")
@@ -123,13 +123,22 @@ def test_scan_review_is_limited_to_operator_or_admin(monkeypatch: pytest.MonkeyP
     other = get_or_create_profile("scan-review-other")
     other_client = Client()
     other_client.force_login(other.user)
-    assert other_client.get(f"/reviews/{task_id}/").status_code == 403
-    assert other_client.get("/reviews/").json()["count"] == 0
+    detail = other_client.get(f"/reviews/{task_id}/")
+    assert detail.status_code == 200
+    assert detail.json()["id"] == str(task_id)
+    assert [row["id"] for row in other_client.get("/reviews/").json()["items"]] == [str(task_id)]
 
-    admin = get_or_create_profile("scan-review-admin", role="admin")
-    admin_client = Client()
-    admin_client.force_login(admin.user)
-    assert admin_client.get(f"/reviews/{task_id}/").status_code == 200
+    candidate = MetadataCandidate.objects.get(scan_job=scan_job, superseded_at__isnull=True)
+    resolution = other_client.post(
+        f"/reviews/{task_id}/accept-candidate/",
+        {
+            "candidate_id": candidate.pk,
+        },
+    )
+    assert resolution.status_code == 200
+    task = ReviewTask.objects.get(pk=task_id)
+    assert task.state == ReviewTask.State.RESOLVED
+    assert task.reviewer_id == other.user_id
 
 
 @pytest.mark.django_db(transaction=True)
