@@ -20,13 +20,13 @@
     </dl>
     {% for book in scanner_opf_review.duplicates %}
       <form method="post" action="{% url 'review-merge-existing' task.id %}" data-possible-duplicate="{{ book.id }}">
-        {% csrf_token %}<input type="hidden" name="book_id" value="{{ book.id }}">
+        {% csrf_token %}{% include "core/partials/review_return_to.html" %}<input type="hidden" name="book_id" value="{{ book.id }}">
         <button class="secondary" type="submit">Link to existing book: {{ book.title }}</button>
       </form>
     {% endfor %}
     {% if scanner_opf_review.can_create %}
       <form method="post" action="{% url 'review-scanner-opf' task.id %}">
-        {% csrf_token %}<input type="hidden" name="action" value="create_book">
+        {% csrf_token %}{% include "core/partials/review_return_to.html" %}<input type="hidden" name="action" value="create_book">
         <button type="submit">Create a new book from the scanner metadata</button>
       </form>
     {% endif %}
@@ -43,7 +43,7 @@
     </table>
     {% if scanner_opf_review.open %}
       <form method="post" action="{% url 'review-scanner-opf' task.id %}">
-        {% csrf_token %}<input type="hidden" name="action" value="resolve"><input type="hidden" name="revision" value="{{ scanner_opf_review.revision }}">
+        {% csrf_token %}{% include "core/partials/review_return_to.html" %}<input type="hidden" name="action" value="resolve"><input type="hidden" name="revision" value="{{ scanner_opf_review.revision }}">
         {% if scanner_opf_review.kind == "provider_conflict" %}
           <label><input type="radio" name="choice" value="scanner"{% if scanner_opf_review.preselected == "scanner" %} checked{% endif %}> Keep the scanner metadata</label>
           <label><input type="radio" name="choice" value="provider"{% if scanner_opf_review.preselected == "provider" %} checked{% endif %}> Use the provider record</label>

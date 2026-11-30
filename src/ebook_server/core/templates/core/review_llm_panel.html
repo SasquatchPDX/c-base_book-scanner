@@ -18,7 +18,7 @@
       {% endif %}
       {% if llm_panel.output.rationale %}<p class="muted">Rationale (unverified): {{ llm_panel.output.rationale }}</p>{% endif %}
       {% if llm_panel.first_title %}
-        <form method="post" action="{% url 'review-edit-search-terms' task.id %}">{% csrf_token %}<input type="hidden" name="inferred_title" value="{{ llm_panel.first_title }}"><input type="hidden" name="inferred_authors" value="{{ llm_panel.authors_text }}"><button class="secondary" type="submit">Use as search terms</button></form>
+        <form method="post" action="{% url 'review-edit-search-terms' task.id %}">{% csrf_token %}{% include "core/partials/review_return_to.html" %}<input type="hidden" name="inferred_title" value="{{ llm_panel.first_title }}"><input type="hidden" name="inferred_authors" value="{{ llm_panel.authors_text }}"><button class="secondary" type="submit">Use as search terms</button></form>
       {% endif %}
     {% else %}
       <p class="muted">No AI suggestion yet. The local AI server can propose search terms for files with weak names; it never accepts anything by itself.</p>
@@ -27,6 +27,6 @@
   {% if llm_panel.active_job %}
     <p><a href="{% url 'llm-identification-job-status' llm_panel.active_job.job_id %}"><span class="status status-{{ llm_panel.active_job.state }}">{{ llm_panel.active_job.get_state_display }}</span> AI request in progress</a></p>
   {% elif llm_panel.enabled %}
-    <form method="post" action="{% url 'review-ask-llm' task.id %}">{% csrf_token %}<button class="secondary" type="submit">Ask the AI server</button></form>
+    <form method="post" action="{% url 'review-ask-llm' task.id %}">{% csrf_token %}{% include "core/partials/review_return_to.html" %}<button class="secondary" type="submit">Ask the AI server</button></form>
   {% endif %}
 </section>
