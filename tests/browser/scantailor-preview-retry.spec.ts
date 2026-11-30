@@ -58,13 +58,12 @@ test("an upload whose working image is still queued appears once it is ready", a
 }) => {
   test.setTimeout(60_000);
   await signIn(page);
-  // Hold back the first input previews as the server does while the generation job
-  // waits in the queue: the image request and the editor's diagnostic request both
-  // see the retryable answer, then the real image.
-  let held = 0;
+  // Let the preview retry drive recovery. Automatic Deskew can reload the preview
+  // and overwrite the preparation message before the test has observed it.
+  await page.route(/\/stages\/deskew\/ensure\/$/, (route) => route.fulfill({ status: 503 }));
+  let previewReady = false;
   await page.route(/\/stages\/deskew\/preview\/\?input=true/, async (route) => {
-    if (held < 3) {
-      held += 1;
+    if (!previewReady) {
       await route.fulfill({
         status: 503,
         contentType: "text/plain",
@@ -79,10 +78,15 @@ test("an upload whose working image is still queued appears once it is ready", a
 
   const message = page.locator("[data-editor-message]");
   await expect(message).toContainText("still being prepared");
+  const retriedImage = page.waitForResponse(
+    (response) =>
+      /\/stages\/deskew\/preview\/\?input=true.*[&?]retry=/.test(response.url()) &&
+      response.request().resourceType() === "image" &&
+      response.ok(),
+  );
+  previewReady = true;
+  await retriedImage;
   await expect.poll(() => naturalWidth(page), { timeout: 30_000 }).toBe(100);
-  expect(held).toBe(3);
-  // The image arrives by a retry or, as opening the editor also runs Deskew (#209),
-  // by the reload its status change brings; either way it is the Deskew input.
   await expect(page.locator("[data-editor-image]")).toHaveAttribute(
     "src",
     /\/stages\/deskew\/preview\/\?input=true/,
