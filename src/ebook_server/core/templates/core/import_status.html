@@ -1,5 +1,5 @@
 {% extends "core/base.html" %}
-{% block title %}Import {{ job.original_filename }} · Hackerspace Library{% endblock %}
+{% block title %}Import {{ job.original_filename }} · ebooklib{% endblock %}
 {% block head %}
   {% if job.state != 'complete' and job.state != 'failed' and job.state != 'low_confidence' %}
     <meta http-equiv="refresh" content="3">

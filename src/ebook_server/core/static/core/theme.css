@@ -1,0 +1,122 @@
+/* c-base dark theme. Loaded after app.css: redefines its variables and overrides its light-only colours.
+   Ring colours: https://wiki.c-base.org/dokuwiki/c-base-cd:colors (indigo = #4B0082).
+   Font ceva-c2: https://wiki.c-base.org/dokuwiki/c-base-cd:fonts (logo font, headings only). */
+@font-face{font-family:ceva;src:url("fonts/ceva-c2.ttf") format("truetype");font-display:swap}
+:root{
+  color-scheme:dark;
+  --ring-core:#fff;--ring-com:#f00;--ring-culture:#ffa500;--ring-creactive:#0f0;--ring-cience:#00f;--ring-carbon:#4b0082;
+  --ink:#eef1ff;--muted:#9aa3c7;--paper:#02030f;--surface:#0b0f26;--surface-2:#151b3d;--line:#2a3160;
+  --accent:#2f6fd6;--accent-dark:#1f55b0;--green:#2f6fd6;--link:#5aa2ff;--external:#ffa500;--danger:#c4281c;
+  --radius:6px;
+  --font-logo:ceva,Georgia,serif;
+}
+body{background:var(--paper);color:var(--ink)}
+a{color:var(--link)}
+a[href^="http"]:not([href*="localhost"]){color:var(--external)}
+h1,h2,h3{font-family:inherit}
+.brand,.hero h1,.login-shell h1{font-family:var(--font-logo);font-weight:400;letter-spacing:.01em}
+.hero h1,.login-shell h1{letter-spacing:0}
+h1{font-size:clamp(1.9rem,4vw,3rem)}
+.eyebrow{color:var(--ring-culture)}
+
+/* Header: ring-colour strip on top, active section underlined in its ring colour. */
+.site-header{background:#000;border-top:6px solid;border-image:linear-gradient(90deg,var(--ring-core) 0 14.28%,var(--ring-com) 0 28.56%,var(--ring-culture) 0 42.84%,var(--ring-creactive) 0 57.12%,var(--ring-cience) 0 71.4%,var(--ring-carbon) 0 85.68%,#222 0) 1;border-bottom:1px solid var(--line)}
+.site-header nav{gap:6px}
+.site-header nav a{padding:22px 10px 19px;border-bottom:3px solid transparent;color:var(--ink)}
+.site-header nav a:hover{border-bottom-color:var(--muted)}
+.site-header nav a[aria-current]{border-bottom-color:var(--ring)}
+.site-header nav a[data-ring=core]{--ring:var(--ring-core)}
+.site-header nav a[data-ring=com]{--ring:var(--ring-com)}
+.site-header nav a[data-ring=culture]{--ring:var(--ring-culture)}
+.site-header nav a[data-ring=creactive]{--ring:var(--ring-creactive)}
+.site-header nav a[data-ring=cience]{--ring:var(--ring-cience)}
+.site-header nav a[data-ring=carbon]{--ring:var(--ring-carbon)}
+.identity{color:var(--muted)}
+.logout-form button{background:transparent;border:1px solid var(--line);color:var(--ink)}
+.logout-form button:hover{background:var(--surface-2)}
+footer{border-top-color:var(--line)}
+
+/* Panels */
+.hero{border-bottom-color:var(--line);padding:32px 0 36px;gap:40px}
+.hero-search,.filter-panel,.upload-panel,.action-panel,.status-card,.book-card,.book-row,.review-row,.facet-sidebar,.workspace-tools,.finish-panel,.scan-page-card,.variant-list>div,.candidate-list article,.scantailor-sidebar,.scantailor-editor,.letter-nav a,.login-panel{background:var(--surface);border-color:var(--line);box-shadow:none}
+.login-panel{box-shadow:0 25px 60px rgba(0,0,0,.6)}
+.login-page{background:radial-gradient(ellipse at top,#10163a,#02030f 70%)}
+.login-shell{color:var(--ink)}.login-shell>section p:last-child{color:var(--muted)}
+
+/* Controls */
+input,select,textarea{background:#05081a;color:var(--ink);border-color:var(--line)}
+input::placeholder,textarea::placeholder{color:var(--muted)}
+input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible,button:focus-visible{outline-color:var(--ring-culture)}
+button.secondary{background:#3a4272}
+button:hover,.button:hover{background:var(--accent-dark)}
+button.danger,.button.danger{background:var(--danger)}
+button.danger:hover,.button.danger:hover{background:#9c2f20}
+
+/* Chips, badges, statuses */
+.badges span,.status,.filter-chips li{background:var(--surface-2);color:var(--ink)}
+.filter-chips a:hover{background:var(--line)}
+.status-success,.status-complete,.status-resolved{background:#0c3a1c;color:#6dff9c}
+.status-failed{background:#4a0d0a;color:#ff8a80}
+.status-running,.status-finalizing{background:#4a3300;color:#ffcb5c}
+.error{color:#ff8a80}
+.muted,.stats span,.subtitle,.shelf-meta,.facet-count,.metadata dt{color:var(--muted)}
+
+/* Covers */
+.cover-placeholder{background:linear-gradient(145deg,var(--ring-carbon),#0b0f26);color:#fff;font-family:var(--font-logo);font-weight:400}
+.cover-thumb,.book-cover{background:var(--surface-2);box-shadow:0 8px 24px rgba(0,0,0,.6);outline:1px solid var(--line)}
+.shelf-card a{color:var(--ink)}
+.shelf-row{scrollbar-width:thin;scrollbar-color:var(--line) transparent}
+
+/* Notices and misc */
+.review-notice{background:#2b2200;border-color:#7a5c00;color:#ffe9a8}
+.danger-zone{background:#2a0b09;border-color:#7a1f18}
+pre,.editor-message{background:var(--surface-2);color:var(--ink)}
+.editor-message-success{background:#0c3a1c;color:#6dff9c}
+.editor-message-error,.editor-message-conflict{background:#4a0d0a;color:#ff8a80}
+.empty-state{border-color:var(--line)}
+.letter-nav a[aria-current],.stage-nav button:hover,.stage-nav button.active,.st-stage.active,.st-stage:hover,.st-run-all:hover,.st-segmented button[aria-pressed=true]{background:var(--accent);border-color:var(--accent);color:#fff}
+.stage-nav button,.st-stage,.st-run-all{background:var(--surface-2);color:var(--ink)}
+.st-run-all{color:var(--link)}
+.facet-group li a{text-decoration:none}.facet-group li a:hover{text-decoration:underline}
+.facet-count{align-self:center}
+.skip-link{background:var(--surface);color:var(--ink)}
+.live-status.connected{color:#6dff9c}.live-status.reconnecting{color:#ffcb5c}
+.geometry-frame{border-color:var(--line)}
+.st-editor-body{background:var(--surface)}
+.st-left,.st-left-header,.st-stages,.st-statusbar{border-color:var(--line)}
+.st-apply{border-color:var(--line)}
+.stage-row{border-bottom-color:var(--line)}
+.review-reader-body{background:var(--surface);border-left-color:var(--line)}
+.review-reader-tab{background:var(--surface-2);color:var(--ink)}
+.review-reader-tab:hover,.review-reader-tab[aria-selected=true]{background:var(--accent)}
+.review-reader-viewer{background:#05081a;border-color:var(--line)}
+
+/* ScanTailor page strip (right column) */
+.st-strip{background:var(--surface)}
+.st-strip-item:hover{background:var(--surface-2)}
+.st-strip-item.selected{background:#14305f}
+.st-strip-item.active{border-color:var(--link)}
+.st-strip-thumb{background:#05081a}
+.st-strip-marker{background:#4a3300;color:#ffcb5c}
+.st-strip-marker-unverified{background:#4a0d0a;color:#ff8a80}
+.st-strip-caption,.st-strip-footer{color:var(--ink)}
+.st-strip-footer small,.st-strip-footer label{color:var(--muted)}
+.st-strip-footer select{background:#05081a}
+
+/* ScanTailor canvas (middle column): dark navy instead of dark green */
+.st-canvas,.st-pane,.geometry-frame{background:#0a0d22}
+.st-panes{background:#02030f}
+.st-canvas-toolbar{background:#060919;color:var(--ink)}
+.st-pane-label,.st-result-status span:last-child,.st-output-histogram{background:rgba(6,9,25,.88)}
+.st-surface img{box-shadow:0 2px 12px rgba(0,0,0,.7)}
+
+/* ScanTailor columns: three distinct shades of navy (left lighter, canvas darkest, right bluer) */
+.st-editor{--st-left:#0e1538;--st-canvas:#070a1d;--st-right:#141c4a}
+.st-left,.st-editor-body{background:var(--st-left)}
+.st-canvas,.st-pane,.geometry-frame{background:var(--st-canvas)}
+.st-canvas-toolbar{background:#04061a}
+.st-pane-label,.st-result-status span:last-child,.st-output-histogram{background:rgba(4,6,26,.88)}
+.st-strip{background:var(--st-right)}
+.st-strip-item:hover{background:#1c2660}
+.st-strip-item.selected{background:#1b3a7a}
+.st-strip-footer select,.st-strip-thumb{background:#070a1d}

@@ -1,5 +1,5 @@
 {% extends "core/base.html" %}
-{% block title %}{{ kind }} job · Hackerspace Library{% endblock %}
+{% block title %}{{ kind }} job · ebooklib{% endblock %}
 {% block head %}
   {% if job.state == 'queued' or job.state == 'running' %}<meta http-equiv="refresh" content="3">{% endif %}
 {% endblock %}

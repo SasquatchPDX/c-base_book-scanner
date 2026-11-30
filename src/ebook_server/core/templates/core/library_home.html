@@ -1,11 +1,11 @@
 {% extends "core/base.html" %}
-{% block title %}Library · Hackerspace Library{% endblock %}
+{% block title %}Library · ebooklib{% endblock %}
 {% block content %}
   <section class="hero landing-hero">
     <div>
-      <p class="eyebrow">Shared collection</p>
-      <h1>Books for curious people.</h1>
-      <p>Search {{ book_count_display }} book{{ book_count|pluralize }} by title, author, ISBN or description, or start from a shelf, a facet or the author index.</p>
+      <p class="eyebrow">Culture ring · Onboard library</p>
+      <h1>Copies from Earth</h1>
+      <p>{{ book_count_display }} book{{ book_count|pluralize }} on board. Search by title, author, ISBN or description, or start from a shelf, a facet or the author index.</p>
     </div>
     <form class="hero-search" action="{% url 'library-books' %}" method="get" role="search">
       <input type="hidden" name="view" value="html">
