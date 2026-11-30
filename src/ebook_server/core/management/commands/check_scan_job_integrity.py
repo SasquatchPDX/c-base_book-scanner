@@ -17,7 +17,7 @@ Two modes:
     stage states that 0049 deletes) are counted separately. Exactly those rows may
     disappear; every other row must still be there, so an unexpected loss of the same
     size is still reported. The sample request runs inside a transaction that is rolled back, so
-    the temporary user and session it needs never persist.
+    the temporary member account, profile and session never persist.
 
 The command exits non-zero (``CommandError``) on any mismatch.
 """
@@ -31,12 +31,12 @@ from typing import Any
 
 from django.apps import apps as global_apps
 from django.conf import settings
-from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 from django.db import connection, transaction
 from django.test import Client, override_settings
 from django.urls import reverse
 
+from ...models import get_or_create_profile
 from ...scan_job_ids import normalize_scan_job_id
 
 SNAPSHOT_VERSION = 2
@@ -192,11 +192,9 @@ def check_sample_urls(job_ids: list[str], sample: int) -> tuple[int, list[str]]:
         override_settings(ALLOWED_HOSTS=allowed_hosts, SECURE_SSL_REDIRECT=False),
         transaction.atomic(),
     ):
-        user = get_user_model().objects.create_user(
-            username=f"integrity-check-{secrets.token_hex(6)}"
-        )
+        member = get_or_create_profile(f"integrity-check-{secrets.token_hex(6)}")
         client = Client()
-        client.force_login(user)
+        client.force_login(member.user)
         for job_id in chosen:
             url = reverse("scan-job-detail", kwargs={"job_id": job_id})
             response = client.get(url, HTTP_ACCEPT="application/json")

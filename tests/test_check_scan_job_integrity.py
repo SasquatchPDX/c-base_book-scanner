@@ -18,7 +18,13 @@ from ebook_server.core.management.commands.check_scan_job_integrity import (
     scan_job_reference_columns,
     take_snapshot,
 )
-from ebook_server.core.models import ScanJob, ScanPage, ScanTailorStageState, ScanTodo
+from ebook_server.core.models import (
+    AppUserProfile,
+    ScanJob,
+    ScanPage,
+    ScanTailorStageState,
+    ScanTodo,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -87,12 +93,13 @@ def test_compare_reports_lost_jobs_and_changed_counts() -> None:
     assert any("does not exist" in problem for problem in problems)
 
 
-def test_command_snapshot_then_compare_passes_and_leaves_no_user(tmp_path: Path) -> None:
+def test_command_snapshot_then_compare_passes_and_leaves_no_member(tmp_path: Path) -> None:
     _seed()
     snapshot = tmp_path / "before.json"
     call_command("check_scan_job_integrity", "--snapshot", str(snapshot), stdout=StringIO())
     assert json.loads(snapshot.read_text())["tables"]["core_scanjob"] == 3
     users_before = get_user_model().objects.count()
+    profiles_before = AppUserProfile.objects.count()
     out = StringIO()
     call_command(
         "check_scan_job_integrity", "--compare", str(snapshot), "--sample", "5", stdout=out
@@ -100,6 +107,7 @@ def test_command_snapshot_then_compare_passes_and_leaves_no_user(tmp_path: Path)
     assert "sample scan-job URLs checked: 3" in out.getvalue()
     assert "integrity: OK" in out.getvalue()
     assert get_user_model().objects.count() == users_before
+    assert AppUserProfile.objects.count() == profiles_before
 
 
 def test_command_compare_fails_when_a_job_disappears(tmp_path: Path) -> None:
