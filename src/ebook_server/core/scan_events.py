@@ -55,7 +55,7 @@ from django.utils import timezone
 from ebook_server.jobs import enqueue
 from ebook_server.storage import MAX_PUBLISH_ATTEMPTS, LocalFilesystemStorage, StorageBackend
 
-from . import archive_layout, intake
+from . import archive_layout, intake, scanner_operator
 from .models import Book, ScanEvent, ScanJob, ScanPage
 
 logger = structlog.get_logger(__name__)
@@ -375,25 +375,45 @@ def _page_sequence_number(event: Mapping[str, Any]) -> int | None:
     return None
 
 
+def _operator_name(value: object) -> str | None:
+    if (
+        not isinstance(value, str)
+        or len(value) > ScanJob.MAX_OPERATOR_NAME_LENGTH
+        or "\x00" in value
+        or not value.strip()
+    ):
+        return None
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return None
+    return value
+
+
 def _project(job: ScanJob, events: Iterable[Mapping[str, Any]]) -> None:
     """Apply the known event types to ``job`` (locked by the caller); later wins.
 
-    ``job`` → calibration on the job; ``page`` → the page's recognised number and
+    ``job`` → calibration and operator on the job; ``page`` → the page's recognised number and
     status (when the page exists; see :func:`project_page_from_events`);
     ``completeness_check`` → the job's completeness flags. Malformed fields of a known
     type are ignored (the line itself is stored either way); other types are stored only.
     """
     job_updates: dict[str, Any] = {}
     page_updates: dict[int, dict[str, Any]] = {}
+    saw_job = False
     for event in events:
         event_type = event.get("type")
         if event_type == JOB_EVENT:
+            saw_job = True
             width = _finite_float(event.get("page_width_mm"))
             if width is not None and width > 0:
                 job_updates["page_width_mm"] = width
             crop = event.get("page_number_crop")
             if isinstance(crop, dict) and _json_safe(crop):
                 job_updates["page_number_crop"] = crop
+            name = _operator_name(event.get("operator"))
+            if job.source == ScanJob.Source.SCANNER and name is not None:
+                job_updates["operator_name"] = name
         elif event_type == PAGE_EVENT:
             sequence_number = _page_sequence_number(event)
             changes = _page_changes(event)
@@ -404,11 +424,20 @@ def _project(job: ScanJob, events: Iterable[Mapping[str, Any]]) -> None:
             if isinstance(flags, list) and _json_safe(flags):
                 job_updates["completeness_flags"] = flags
                 job_updates["completeness_checked_at"] = timezone.now()
+    if "operator_name" in job_updates and job_updates["operator_name"] != job.operator_name:
+        job_updates["operator_id"] = None
+        job_updates["operator_resolution"] = ScanJob.OperatorResolution.UNRESOLVED
     now = timezone.now()
     if job_updates:
         ScanJob.objects.filter(pk=job.pk).update(**job_updates, updated_at=now)
         for name, value in job_updates.items():
             setattr(job, name, value)
+    if (
+        saw_job
+        and job.source == ScanJob.Source.SCANNER
+        and job.operator_resolution == ScanJob.OperatorResolution.UNRESOLVED
+    ):
+        scanner_operator.schedule_resolution(job.pk, job.operator_name)
     for sequence_number, changes in page_updates.items():
         ScanPage.objects.filter(
             scan_job=job,

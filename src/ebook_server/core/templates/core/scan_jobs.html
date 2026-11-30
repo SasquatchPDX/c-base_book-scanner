@@ -14,6 +14,7 @@
         <div class="grow">
           <h2><a href="{% url 'scan-job-editor' job.id %}">{{ job.scanner_metadata.title|default:job.provisional_title|default:"Untitled scan" }}</a></h2>
           <p>{{ job.scanner_id|default:"Unassigned scanner" }} &middot; {{ job.page_count }} page{{ job.page_count|pluralize }}{% if job.pipeline.progress %} &middot; {{ job.pipeline.progress }}{% endif %}</p>
+          {% if job.operator_display %}<p class="muted">Operator: {{ job.operator_display }}</p>{% endif %}
           {% if job.scanner_metadata.authors or job.scanner_metadata.isbn or job.scanner_metadata.language %}
             <p class="muted" data-scanner-metadata>
               {% if job.scanner_metadata.authors %}<span>{{ job.scanner_metadata.authors|join:", " }}</span>{% endif %}

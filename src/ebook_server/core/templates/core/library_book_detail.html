@@ -30,6 +30,16 @@
 {% empty %}<p>No downloadable variants are ready.</p>{% endfor %}
   </div>
   </section>
+  {% if scan_provenance %}
+    <section>
+      <h2>Scan provenance</h2>
+      <ul>
+        {% for scan in scan_provenance %}
+          <li>{% if scan.has_job %}<a href="{% url 'scan-job-editor' scan.scan_job_id %}">Scan {{ scan.scan_job_id }}</a>{% else %}Scan {{ scan.scan_job_id }}{% endif %} · {{ scan.operator_display|default:"Operator unknown" }}</li>
+        {% endfor %}
+      </ul>
+    </section>
+  {% endif %}
   {% if combine_options %}<section><h2>Combine parts</h2><p class="muted">This book is stored as separate part files. A combined file is a new download built from the parts in the order shown above; the parts stay as they are.</p><div class="conversion-grid">
     {% for option in combine_options %}{% if option.combined_variant_id %}<p>{{ option.format|upper }}: combined file available above.</p>{% else %}<form method="post" action="{% url 'library-book-combine-parts' book.id %}">{% csrf_token %}<input type="hidden" name="target_format" value="{{ option.format }}"><button type="submit">Combine {{ option.part_count }} {{ option.format|upper }} parts into one file</button></form>{% endif %}{% endfor %}
     </div>

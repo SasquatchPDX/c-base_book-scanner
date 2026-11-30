@@ -579,9 +579,27 @@ malformed field (wrong type, a number that does not fit a float, NaN/Infinity, a
 
 | Event | Projection |
 |---|---|
-| `job` | `ScanJob.page_width_mm`, `ScanJob.page_number_crop` |
+| `job` | `ScanJob.page_width_mm`, `ScanJob.page_number_crop`, `ScanJob.operator_name` |
 | `page` | `ScanPage.recognized_page_number`, `ScanPage.status` (for `sequence_number`, side `single`) |
 | `completeness_check` | `ScanJob.completeness_flags` (shown in the scan workspace), `completeness_checked_at` |
+
+**Operator attribution (#246).** On a `job` line, the scanner may send a
+trimmed `operator` string of up to 64 characters. Omit the field when the
+operator leaves it blank. The server stores the latest valid name as received
+and ignores missing or malformed values. The name is self-declared attribution.
+The scanner continues to authenticate with its API key.
+
+A worker on the metadata queue searches LDAP with
+`BOOK_SCANNER_LDAP_USER_SEARCH_BASE` and `BOOK_SCANNER_LDAP_USER_SEARCH_FILTER`.
+For c-base, use the full `ou=crew` search base and
+`(&(objectClass=cbaseMember)(uid={username}))`. The search binds
+anonymously when service-bind credentials are empty. A unique matching uid
+links the local member, creating a normal profile if needed. A completed search
+with no matching member displays the name as anonymous. A failed or unavailable
+lookup displays it as LDAP unresolved and a later new `job` event retries it.
+Older scanners can omit the field throughout.
+New cleaned library variants keep a snapshot of the displayed operator at
+finalization. Book provenance can show that snapshot after the scan job is removed.
 
 A `page` event that arrives before its page image is applied when the page is created
 (`scan_events.project_page_from_events`). serif appends its own lines (origin `serif`:

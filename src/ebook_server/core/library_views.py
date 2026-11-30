@@ -11,7 +11,7 @@ import structlog
 from django.conf import settings as django_settings
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
-from django.db.models import Prefetch
+from django.db.models import Prefetch, Q
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -46,6 +46,7 @@ from .models import (
     FileVariant,
     Genre,
     ProcessingJob,
+    ScanJob,
 )
 from .referenced_files import ReferencedFileError, ensure_reference_intact
 from .storage_registry import StorageConfigurationError, backend_for_location
@@ -801,6 +802,34 @@ def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
         for identifier in book.identifiers.all()
     ]
     payload["combine_options"] = combine.combine_options_for_book(book)
+    completed_scans = (
+        ScanJob.objects.filter(Q(state=ScanJob.State.COMPLETE) | Q(refinish_needed=True), book=book)
+        .select_related("operator")
+        .order_by("finished_at", "pk")
+    )
+    scan_provenance = {
+        scan.pk: {
+            "scan_job_id": scan.pk,
+            "operator_display": scan.operator_display,
+            "has_job": True,
+        }
+        for scan in completed_scans
+    }
+    for variant in book.file_variants.all():
+        if (
+            variant.source_type != FileVariant.SourceType.CLEANED
+            or variant.processing_state != FileVariant.ProcessingState.COMPLETE
+            or not isinstance(variant.converter_options, dict)
+        ):
+            continue
+        scan_id = variant.converter_options.get("scan_job_id")
+        operator = variant.converter_options.get("scan_operator_display")
+        if isinstance(scan_id, str) and scan_id and isinstance(operator, str):
+            scan_provenance.setdefault(
+                scan_id,
+                {"scan_job_id": scan_id, "operator_display": operator, "has_job": False},
+            )
+    payload["scan_provenance"] = list(scan_provenance.values())
     if _wants_html(request):
         return render(
             request,
@@ -812,6 +841,7 @@ def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
                 "identifiers": payload["identifiers"],
                 "conversion_options": payload.get("conversion_options", []),
                 "combine_options": payload["combine_options"],
+                "scan_provenance": payload["scan_provenance"],
             },
         )
     return JsonResponse(payload)

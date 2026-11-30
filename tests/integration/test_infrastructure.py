@@ -217,6 +217,18 @@ def test_live_ldap_search_bind_and_django_authentication() -> None:
     assert authenticate(request=None, username="fry", password="incorrect-password") is None
 
 
+@override_settings(
+    BOOK_SCANNER_LDAP_SERVICE_BIND_DN="",
+    BOOK_SCANNER_LDAP_SERVICE_BIND_PASSWORD="",
+)
+def test_live_ldap_operator_lookup_uses_anonymous_search() -> None:
+    adapter = Ldap3Adapter()
+    identity = adapter.lookup_scan_operator("fry")
+    assert identity is not None
+    assert identity.username == "fry"
+    assert adapter.lookup_scan_operator("nonmember*") is None
+
+
 def test_redis_queue_is_consumed_by_real_rq_worker() -> None:
     queue_url = os.environ["BOOK_SCANNER_REDIS_URL"]
     parsed_url = urlparse(queue_url)

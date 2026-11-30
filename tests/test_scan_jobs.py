@@ -1260,6 +1260,7 @@ def test_page_replacement_invalidates_scan_job_library_derivatives(
         book=book,
         source_type=FileVariant.SourceType.CLEANED,
     )
+    assert cleaned_variant.converter_options["scan_operator_display"] == "scan-rescan-lineage"
 
     ocr_request = client.post(
         f"/library/books/{book.id}/ocr/",

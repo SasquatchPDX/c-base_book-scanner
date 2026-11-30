@@ -279,6 +279,8 @@ def _serialize_scan_job(
         "notes": job.notes,
         "book_id": str(job.book_id) if job.book_id else None,
         "operator_id": job.operator_id,
+        "operator_name": job.operator_name,
+        "operator_display": job.operator_display,
         "created_at": job.created_at.isoformat(),
         "updated_at": job.updated_at.isoformat(),
         "finished_at": job.finished_at.isoformat() if job.finished_at else None,
@@ -1586,7 +1588,7 @@ def scan_job_editor(request: HttpRequest, job_id: str) -> HttpResponseBase:
     """
     if normalize_scan_job_id(job_id) is None:
         return HttpResponseBadRequest("invalid job id")
-    job = ScanJob.objects.select_related("book").filter(pk=job_id).first()
+    job = ScanJob.objects.select_related("book", "operator").filter(pk=job_id).first()
     if job is None:
         return HttpResponseNotFound()
     scan_points = None
@@ -2130,7 +2132,7 @@ def scan_jobs(
         ]
         html = _wants_html(request)
         queryset = (
-            ScanJob.objects.order_by("-created_at")
+            ScanJob.objects.select_related("operator").order_by("-created_at")
             if html
             else _scan_job_queryset(with_open_todo_count=include_open_todos)
         )
@@ -2960,6 +2962,7 @@ def raw_scans(request: HttpRequest) -> HttpResponseBase:
                     "completeness": summary.completeness,
                     "metadata": summary.metadata,
                     "scanner_id": summary.job.scanner_id,
+                    "operator_display": summary.job.operator_display,
                     "captured_at": (
                         summary.job.captured_at.isoformat() if summary.job.captured_at else None
                     ),
@@ -3130,6 +3133,10 @@ def scan_finalization_job_status(
     if job.job_type != ProcessingJob.JobType.SCAN_FINALIZATION:
         return HttpResponseNotFound()
     payload = scan_pipeline.finalization_job_payload(job)
+    if scan_job_id := payload["scan_job_id"]:
+        scan = ScanJob.objects.select_related("operator").filter(pk=scan_job_id).first()
+        if scan is not None:
+            payload["operator_display"] = scan.operator_display
     if _wants_html(request):
         points = None
         if (
