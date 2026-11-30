@@ -40,7 +40,7 @@ def test_library_pages_render_as_authenticated_html() -> None:
     root = client.get("/")
 
     assert home.status_code == 200
-    assert b"Books for curious people" in home.content
+    assert b"Copies from Earth" in home.content
     assert browse.status_code == 200
     assert b"A Rendered Library" in browse.content
     assert detail.status_code == 200
