@@ -4,25 +4,28 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}Hackerspace Library{% endblock %}</title>
+    <title>{% block title %}ebooklib{% endblock %}</title>
     <link rel="stylesheet" href="{% static 'core/app.css' %}">
+    <link rel="stylesheet" href="{% static 'core/theme.css' %}">
     {% block head %}{% endblock %}
   </head>
   <body>
     <a class="skip-link" href="#main-content">Skip to content</a>
     <header class="site-header">
-      <a class="brand" href="{% url 'library-home' %}?view=html">Hackerspace Library</a>
+      <a class="brand" href="{% url 'library-home' %}?view=html">ebooklib</a>
+      {% with section=request.resolver_match.url_name|default:"" %}
       <nav aria-label="Main navigation">
-        <a href="{% url 'library-books' %}?view=html">Books</a>
-        <a href="{% url 'library-authors' %}?view=html">Authors</a>
-        <a href="{% url 'imports-upload' %}">Upload</a>
-        <a href="{% url 'review-queue' %}?view=html">Reviews</a>
-        <a href="{% url 'scan-jobs' %}?view=html">Scanning</a>
-        <a href="{% url 'scan-raw-scans' %}?view=html">Raw scans</a>
-        {% if contributions_enabled and request.user.is_authenticated %}<a href="{% url 'my-contributions' %}?view=html">My contributions</a>{% endif %}
-        {% if contributions_admin_link %}<a href="{% url 'contributions-admin' %}?view=html">Recognition admin</a>{% endif %}
-        {% if request.user.is_staff %}<a href="{% url 'intake-progress' %}?view=html">Intake</a><a href="/admin/">Admin</a>{% endif %}
+        <a href="{% url 'library-books' %}?view=html" data-ring="culture"{% if "library-book" in section %} aria-current="page"{% endif %}>Books</a>
+        <a href="{% url 'library-authors' %}?view=html" data-ring="culture"{% if "library-authors" in section %} aria-current="page"{% endif %}>Authors</a>
+        <a href="{% url 'imports-upload' %}" data-ring="com"{% if "imports-" in section %} aria-current="page"{% endif %}>Upload</a>
+        <a href="{% url 'review-queue' %}?view=html" data-ring="creactive"{% if "review-" in section %} aria-current="page"{% endif %}>Reviews</a>
+        <a href="{% url 'scan-jobs' %}?view=html" data-ring="cience"{% if "scan-job" in section %} aria-current="page"{% endif %}>Scanning</a>
+        <a href="{% url 'scan-raw-scans' %}?view=html" data-ring="cience"{% if "scan-raw" in section %} aria-current="page"{% endif %}>Raw scans</a>
+        {% if contributions_enabled and request.user.is_authenticated %}<a href="{% url 'my-contributions' %}?view=html" data-ring="culture"{% if "my-contributions" in section %} aria-current="page"{% endif %}>My contributions</a>{% endif %}
+        {% if contributions_admin_link %}<a href="{% url 'contributions-admin' %}?view=html" data-ring="core"{% if "contributions-admin" in section %} aria-current="page"{% endif %}>Recognition admin</a>{% endif %}
+        {% if request.user.is_staff %}<a href="{% url 'intake-progress' %}?view=html" data-ring="com"{% if "intake-" in section %} aria-current="page"{% endif %}>Intake</a><a href="/admin/" data-ring="core">Admin</a>{% endif %}
       </nav>
+      {% endwith %}
     <span class="identity">{{ request.user.username }}</span>
     <form class="logout-form" method="post" action="{% url 'library-logout' %}">
       {% csrf_token %}
