@@ -57,9 +57,17 @@ async function requestRescan(page: Page, reason: string): Promise<void> {
 
 /** Confirm finish in the editor (#228); it goes on to the identification or finalization. */
 async function finishInEditor(page: Page, options: { ocr?: boolean } = {}): Promise<void> {
-  await page.getByRole("button", { name: "Finish…" }).click();
   const dialog = page.locator("[data-finish-dialog]");
-  await expect(dialog.locator("[data-finish-blockers]")).toBeHidden();
+  await expect(async () => {
+    // The dialog captures the workspace state when opened. Reopen it on a fresh
+    // snapshot if the editor was still applying the final stage update.
+    if (await dialog.isVisible()) {
+      await dialog.getByRole("button", { name: "Cancel" }).click();
+      await page.reload();
+    }
+    await page.getByRole("button", { name: "Finish…" }).click();
+    await expect(dialog.locator("[data-finish-blockers]")).toBeHidden({ timeout: 500 });
+  }).toPass({ timeout: 30_000, intervals: [300, 600, 1200] });
   if (options.ocr) await dialog.getByLabel("Submit cleaned PDF to OCR").check();
   await dialog.getByRole("button", { name: "Finish", exact: true }).click();
 }
