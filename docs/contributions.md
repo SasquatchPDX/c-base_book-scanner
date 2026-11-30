@@ -21,8 +21,10 @@ Points appear as soon as the corresponding outcome is recorded.
 The scan bonus is split between members by their share of the final, active
 pages (`ScanPageVersion.uploader`; pages without one count for the operator).
 
-An exact SHA-256 duplicate earns no upload points. A new format of an existing
-book can earn upload points. Reviews of a member's own uploads and scans use
+Upload points recognize a new book or a new format of an existing book. An exact
+SHA-256 duplicate earns no upload points. If a reviewed upload resolves to a
+format the book already had, maintenance reverses the provisional upload award.
+Reviews of a member's own uploads and scans use
 the standard review weight. Claims, time spent, conversions, and downloads earn
 no points.
 

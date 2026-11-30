@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from decimal import Decimal
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -63,6 +64,14 @@ def test_verified_upload_is_awarded_once_across_members(
     assert not ContributionEvent.objects.exclude(state=ContributionEvent.State.SETTLED).exists()
 
     if auto_match:
+        with ZipFile(ebook, "a") as archive:
+            archive.comment = b"Another copy in the same format"
+        same_format = upload("variant-contributor")
+        assert same_format.sha256 != first.sha256
+        assert same_format.book_id == first.book_id and same_format.file_variant_id
+        assert same_format.file_variant_id != first.file_variant_id
+        assert points_for_import(same_format) == 0
+        assert ContributionEvent.objects.count() == len(expected)
         assert first.file_variant is not None
         first.file_variant.delete()
     else:

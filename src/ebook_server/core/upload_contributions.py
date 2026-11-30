@@ -18,6 +18,15 @@ logger = structlog.get_logger(__name__)
 UPLOAD_KINDS = (ContributionKind.UPLOAD_ACCEPTED, ContributionKind.UPLOAD_IDENTIFIED)
 
 
+def _format_existed(variant: FileVariant) -> bool:
+    return FileVariant.objects.filter(
+        book_id=variant.book_id,
+        format=variant.format,
+        processing_state=FileVariant.ProcessingState.COMPLETE,
+        pk__lt=variant.pk,
+    ).exists()
+
+
 def record_upload(job: ImportJob, *, identified: bool = False) -> None:
     """Reward an archived original once per hash across all uploaders."""
     if job.source_type != ImportJob.SourceType.UPLOAD or not contributions.enabled():
@@ -28,9 +37,12 @@ def record_upload(job: ImportJob, *, identified: bool = False) -> None:
         with transaction.atomic():
             duplicates = FileVariant.objects.filter(sha256=job.sha256)
             if identified:
+                variant = job.file_variant
+                if variant is None or _format_existed(variant):
+                    return
                 # The verified variant already exists in this transaction. A
                 # lower ID of the same hash represents a prior library copy.
-                duplicates = duplicates.filter(pk__lt=job.file_variant_id)
+                duplicates = duplicates.filter(pk__lt=variant.pk)
             if duplicates.exists():
                 return
             earlier_archive = ImportJob.objects.filter(
@@ -81,6 +93,8 @@ def outcome_holds(event: ContributionEvent) -> tuple[bool, str]:
             and variant.sha256 == job.sha256
             and variant.processing_state == FileVariant.ProcessingState.COMPLETE
         ):
+            if _format_existed(variant):
+                return False, "book already had the uploaded format"
             return True, ""
         return False, "uploaded file removed from the library"
     if (
