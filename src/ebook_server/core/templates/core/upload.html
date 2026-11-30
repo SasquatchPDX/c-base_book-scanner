@@ -10,6 +10,7 @@
        name="file"
        accept="{{ accepted_extensions }}"
        aria-describedby="book-file-help"
-       required><small id="book-file-help">Supported formats: {{ supported_formats }}. Maximum {{ max_upload_bytes|filesizeformat }}</small><button type="submit">Start import</button></form>
+       required><small id="book-file-help">Supported formats: {{ supported_formats }}. Maximum {{ max_upload_bytes|filesizeformat }}</small><button type="submit">Start import{% if upload_points is not None %} · +{{ upload_points }} per new book or format{% endif %}</button></form>
+    {% if upload_points is not None %}<p class="muted">A successful automatic match also earns review points.</p>{% endif %}
     <p class="muted">Audiobooks are not managed here{% if audiobook_service_url %}; use the <a href="{{ audiobook_service_url }}" rel="noopener">audiobook service</a>{% endif %}.</p></div>
 {% endblock %}

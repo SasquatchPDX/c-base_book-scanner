@@ -225,7 +225,6 @@ class Settings(BaseSettings):
     # leaderboard additionally needs its own flag and each member's opt-in.
     contributions_enabled: bool = False
     leaderboard_enabled: bool = False
-    contributions_hold_days: int = 14
     contributions_daily_soft_cap: float = 50.0
     contributions_retention_months: int = 24
     contributions_season: Literal["month", "quarter"] = "month"
@@ -247,6 +246,14 @@ class Settings(BaseSettings):
         env_file=(".env",),
         env_prefix="BOOK_SCANNER_",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def ignore_retired_contribution_setting(cls, data: Any) -> Any:
+        # Older deployments can still have this key in their dotenv file.
+        if isinstance(data, dict):
+            data.pop("book_scanner_contributions_hold_days", None)
+        return data
 
     @model_validator(mode="after")
     def validate_scanner_api(self) -> Settings:
@@ -553,7 +560,6 @@ SCANTAILOR_EVENT_STREAM_MAX_EVENTS = settings.scantailor_event_stream_max_events
 BOOK_SCANNER_SCANTAILOR_MIN_FREE_BYTES = settings.scantailor_min_free_bytes
 BOOK_SCANNER_CONTRIBUTIONS_ENABLED = settings.contributions_enabled
 BOOK_SCANNER_LEADERBOARD_ENABLED = settings.leaderboard_enabled
-BOOK_SCANNER_CONTRIBUTIONS_HOLD_DAYS = settings.contributions_hold_days
 BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP = settings.contributions_daily_soft_cap
 BOOK_SCANNER_CONTRIBUTIONS_RETENTION_MONTHS = settings.contributions_retention_months
 BOOK_SCANNER_CONTRIBUTIONS_SEASON = settings.contributions_season

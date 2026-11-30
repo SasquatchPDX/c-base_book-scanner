@@ -43,9 +43,16 @@ from . import (
 from . import (
     review_queue as queue_filters,
 )
+from .contributions_views import (
+    action_estimate,
+    award_review_points,
+    isbn_review_award,
+    points_label,
+)
 from .models import (
     AppUserProfile,
     Book,
+    ContributionKind,
     FileVariant,
     Genre,
     LLMSuggestion,
@@ -545,6 +552,7 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
                 "batch_min_score": min_score,
                 "batch_ambiguity_margin": margin,
                 "batch_max_tasks": review_batch.batch_max_tasks(),
+                "review_points": action_estimate(ContributionKind.REVIEW_RESOLVED, profile.user_id),
             },
         )
     return JsonResponse(
@@ -740,6 +748,11 @@ def review_detail(request: HttpRequest, task_id: str) -> HttpResponseBase:
                 "scanner_opf_review": scanner_opf_review,
                 **search_context,
                 **queue_filters.navigation(request),
+                "review_points": action_estimate(ContributionKind.REVIEW_RESOLVED, profile.user_id),
+                "unidentified_points": action_estimate(
+                    ContributionKind.REVIEW_UNIDENTIFIED, profile.user_id
+                ),
+                "isbn_award": isbn_review_award(task, profile.user_id),
             },
         )
     return JsonResponse(payload)
@@ -890,7 +903,7 @@ def review_accept_candidate(
             reviewer_genres=reviewer_genres,
             decision_notes=f"Accepted candidate {candidate.id}",
         )
-        contributions.record_review_resolution(task)
+        award_review_points(request, task)
         return _review_action_response(
             request,
             {
@@ -978,7 +991,9 @@ def _batch_accept_one(
                 # Up to BATCH_MAX_TASKS books: covers are background jobs only.
                 inline_cover_fallback=False,
             )
-            contributions.record_review_resolution(task)
+            event = contributions.record_review_resolution(task)
+            if event is not None and event.points is not None and event.points > 0:
+                result["points_awarded"] = points_label(event.points)
     except Exception as exc:  # one failing task must not abort the rest of the batch
         logger.warning(
             "review_batch_accept_task_failed",
@@ -1049,6 +1064,12 @@ def review_batch_accept(request: HttpRequest) -> HttpResponseBase:
         "ambiguity_margin": margin,
         "results": results,
     }
+    points = sum(
+        (Decimal(item["points_awarded"]) for item in results if "points_awarded" in item),
+        start=Decimal(0),
+    )
+    if points > 0:
+        response_payload["points_awarded"] = points_label(points)
     if _wants_html(request):
         return render(
             request,
@@ -1092,7 +1113,7 @@ def review_mark_unidentified(
             "updated_at",
         ],
     )
-    contributions.record_review_resolution(task)
+    award_review_points(request, task)
     return _review_action_response(request, {"task_id": str(task.id), "state": task.state})
 
 
@@ -1498,7 +1519,7 @@ def review_manual_entry(
         decision=cast(str, ReviewTask.Decision.MANUAL_ENTRY),
         decision_payload={key: value for key, value in payload.items() if key != "return_to"},
     )
-    contributions.record_review_resolution(task)
+    award_review_points(request, task)
     return _review_action_response(
         request,
         {
@@ -1548,7 +1569,7 @@ def review_scanner_opf(request: HttpRequest, task_id: str) -> HttpResponseBase:
             )
         elif action == "create_book":
             book = scanner_opf.create_book_from_review(task, user=profile.user)
-            contributions.record_review_resolution(task)
+            award_review_points(request, task)
         else:
             return HttpResponseBadRequest("action must be resolve or create_book")
     except scanner_opf.StaleReview as exc:
@@ -1619,7 +1640,7 @@ def review_merge_existing(
         decision=cast(str, ReviewTask.Decision.MERGED_BOOK),
         decision_payload={"book_id": book_id},
     )
-    contributions.record_review_resolution(task)
+    award_review_points(request, task)
     return _review_action_response(
         request,
         {"task_id": str(task.id), "book_id": str(book.id)},

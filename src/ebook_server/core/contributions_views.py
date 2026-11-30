@@ -1,19 +1,23 @@
-"""Pages for contribution recognition (#27): scorecard, collective stats, leaderboard, admin.
+"""Member profile and contribution recognition pages.
 
-Every view answers 404 while ``BOOK_SCANNER_CONTRIBUTIONS_ENABLED`` is false; the
-leaderboard additionally needs ``BOOK_SCANNER_LEADERBOARD_ENABLED``. Pages render HTML
-for browsers (``Accept: text/html`` or ``?view=html``) and JSON otherwise, like the
-rest of the app.
+Contribution-only views require ``BOOK_SCANNER_CONTRIBUTIONS_ENABLED``. The
+leaderboard additionally requires ``BOOK_SCANNER_LEADERBOARD_ENABLED``.
 """
 
 from __future__ import annotations
 
 import json
+from datetime import timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from urllib.parse import urlencode
+from uuid import UUID
 
+from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
+from django.db.models import F
 from django.http import (
     Http404,
     HttpRequest,
@@ -24,26 +28,23 @@ from django.http import (
     JsonResponse,
 )
 from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
 from . import contributions
-from .models import AppUserProfile, ContributionEvent, ReviewTask
+from .models import AppUserProfile, ContributionEvent, ContributionKind, ReviewTask
 from .view_helpers import _active_library_profile, _request_payload, _wants_html
 
 ERASE_CONFIRMATION = "erase"
 
 
-def contribution_flags(request: HttpRequest) -> dict[str, bool]:
-    """Template context: whether to show the contribution links in the navigation."""
-    is_enabled = contributions.enabled()
-    admin_link = False
-    if is_enabled and getattr(request, "user", None) is not None:
-        profile = _active_library_profile(request)
-        admin_link = profile is not None and profile.is_admin()
+def contribution_flags(_request: HttpRequest) -> dict[str, bool]:
+    """Expose the contribution feature flags to HTML pages."""
     return {
-        "contributions_enabled": is_enabled,
+        "contributions_enabled": contributions.enabled(),
         "leaderboard_enabled": contributions.leaderboard_enabled(),
-        "contributions_admin_link": admin_link,
     }
 
 
@@ -61,6 +62,49 @@ def _decimal_str(value: Decimal) -> str:
     return format(value, "f")
 
 
+def points_label(points: Decimal) -> str:
+    return format(points.normalize(), "f")
+
+
+def action_estimate(kind: str, user_id: int) -> str | None:
+    if not contributions.enabled():
+        return None
+    return points_label(contributions.preview_points(kind, user_id=user_id))
+
+
+def award_review_points(request: HttpRequest, task: ReviewTask) -> None:
+    event = contributions.record_review_resolution(task)
+    if event is not None and event.points is not None and event.points > 0 and _wants_html(request):
+        messages.success(request, f"+{points_label(event.points)} points")
+
+
+def isbn_review_award(task: ReviewTask, user_id: int) -> str | None:
+    if not contributions.enabled() or task.reviewer_id != user_id:
+        return None
+    details = task.decision_payload
+    if not isinstance(details, dict) or details.get("resolution_source") != "reviewer_isbn":
+        return None
+    points = (
+        task.contribution_events.filter(
+            user_id=user_id,
+            kind=ContributionKind.REVIEW_RESOLVED,
+            state=ContributionEvent.State.SETTLED,
+            occurred_at=task.decided_at,
+        )
+        .values_list("points", flat=True)
+        .first()
+    )
+    return points_label(points) if points and points > 0 else None
+
+
+def _profile_location(*, error: str = "") -> str:
+    query = {"view": "html"}
+    if error:
+        query["error"] = error
+    anchor = "#contributions" if contributions.enabled() else ""
+    return f"{reverse('member-profile')}?{urlencode(query)}{anchor}"
+
+
 def _event_row(event: ContributionEvent) -> dict[str, Any]:
     return {
         "id": str(event.pk),
@@ -73,7 +117,6 @@ def _event_row(event: ContributionEvent) -> dict[str, Any]:
         "review_task_id": event.review_task_id,
         "scan_job_id": str(event.scan_job_id) if event.scan_job_id else None,
         "occurred_at": event.occurred_at.isoformat(),
-        "settle_after": event.settle_after.isoformat(),
     }
 
 
@@ -83,36 +126,62 @@ def _event_row(event: ContributionEvent) -> dict[str, Any]:
 @require_GET
 @login_required
 def my_contributions(request: HttpRequest) -> HttpResponseBase:
-    profile = _member(request)
+    if _active_library_profile(request) is None:
+        return HttpResponseForbidden()
+    return redirect(_profile_location())
+
+
+@require_GET
+@login_required
+@never_cache
+def member_profile(request: HttpRequest) -> HttpResponseBase:
+    profile = _active_library_profile(request)
     if profile is None:
         return HttpResponseForbidden()
-    card = contributions.scorecard(profile.user)
-    open_work = contributions.open_work_for(profile)
-    if _wants_html(request):
+    html = _wants_html(request)
+    account = {
+        "username": profile.user.get_username(),
+        "email": profile.user.email,
+        "role": profile.role,
+        "member_since": profile.created_at,
+    }
+    data: dict[str, Any] = dict(account)
+    card = None
+    open_work = 0
+    rank = None
+    if contributions.enabled():
+        card = contributions.scorecard(profile.user)
+        open_work = contributions.open_work_for(profile)
+        preference = card["preference"]
+        if contributions.leaderboard_enabled() and preference and preference.leaderboard_opt_in:
+            rank = contributions.leaderboard_rank(profile.user_id)
+        if not html:
+            data.update(
+                all_time_points=_decimal_str(card["all_time_points"]),
+                season_points=_decimal_str(card["season_points"]),
+                season_start=card["season_start"].isoformat(),
+                season_rank=rank,
+                accuracy=card["accuracy"],
+                open_reviews_you_can_resolve=open_work,
+                leaderboard_opt_in=bool(preference and preference.leaderboard_opt_in),
+                display_handle=preference.display_handle if preference else "",
+                recent=[_event_row(event) for event in card["recent"]],
+            )
+    if html:
         return render(
             request,
             "core/contributions_scorecard.html",
             {
+                "account": account,
+                "role_label": profile.get_role_display(),
                 "card": card,
                 "open_work": open_work,
-                "hold_days": contributions.hold_period().days,
+                "season_rank": rank,
+                "admin_link": contributions.enabled() and profile.is_admin(),
                 "error": request.GET.get("error", ""),
             },
         )
-    preference = card["preference"]
-    return JsonResponse(
-        {
-            "all_time_points": _decimal_str(card["all_time_points"]),
-            "season_points": _decimal_str(card["season_points"]),
-            "season_start": card["season_start"].isoformat(),
-            "pending_counts": card["pending_counts"],
-            "accuracy": card["accuracy"],
-            "open_reviews_you_can_resolve": open_work,
-            "leaderboard_opt_in": bool(preference and preference.leaderboard_opt_in),
-            "display_handle": preference.display_handle if preference else "",
-            "recent": [_event_row(event) for event in card["recent"]],
-        },
-    )
+    return JsonResponse(data)
 
 
 @require_POST
@@ -134,7 +203,7 @@ def my_leaderboard_preference(request: HttpRequest) -> HttpResponseBase:
     except contributions.PreferenceError as exc:
         return _preference_error(request, str(exc))
     if _wants_html(request):
-        return redirect("/me/contributions/?view=html")
+        return redirect(_profile_location())
     return JsonResponse(
         {
             "leaderboard_opt_in": preference.leaderboard_opt_in,
@@ -145,9 +214,7 @@ def my_leaderboard_preference(request: HttpRequest) -> HttpResponseBase:
 
 def _preference_error(request: HttpRequest, message: str) -> HttpResponseBase:
     if _wants_html(request):
-        from urllib.parse import urlencode
-
-        return redirect("/me/contributions/?" + urlencode({"view": "html", "error": message}))
+        return redirect(_profile_location(error=message))
     return HttpResponseBadRequest(message)
 
 
@@ -184,11 +251,34 @@ def my_contributions_erase(request: HttpRequest) -> HttpResponseBase:
         return _preference_error(request, f"type '{ERASE_CONFIRMATION}' to confirm")
     result = contributions.erase_user_data(profile.user)
     if _wants_html(request):
-        return redirect("/me/contributions/?view=html")
+        return redirect(_profile_location())
     return JsonResponse({"erased": result})
 
 
 # --- Shared pages ------------------------------------------------------------------------
+
+
+def landing_contributions(profile: AppUserProfile) -> dict[str, Any]:
+    if not contributions.enabled():
+        return {}
+    context: dict[str, Any] = {
+        "help_library": {
+            "stats": contributions.collective_stats(),
+            "reviews_available": contributions.open_work_for(profile),
+            "review_points": action_estimate(ContributionKind.REVIEW_RESOLVED, profile.user_id),
+            "upload_points": action_estimate(ContributionKind.UPLOAD_ACCEPTED, profile.user_id),
+        }
+    }
+    if contributions.leaderboard_enabled():
+        preference = getattr(profile.user, "contributor_preference", None)
+        opted_in = bool(preference and preference.leaderboard_opt_in)
+        excluded = bool(preference and preference.excluded_from_leaderboard)
+        context["season_leaders"] = {
+            "rows": contributions.leaderboard(limit=5),
+            "own_rank": contributions.leaderboard_rank(profile.user_id) if opted_in else None,
+            "show_invite": not opted_in and not excluded,
+        }
+    return context
 
 
 @require_GET
@@ -237,6 +327,24 @@ def leaderboard(request: HttpRequest) -> HttpResponseBase:
 # --- Admin ---------------------------------------------------------------------------------
 
 
+def _review_spot_checks() -> list[ContributionEvent]:
+    """Sample about one in twenty recent identifying awards without storing reviewer rankings."""
+    events = (
+        ContributionEvent.objects.filter(
+            kind=ContributionKind.REVIEW_RESOLVED,
+            state=ContributionEvent.State.SETTLED,
+            occurred_at__gte=timezone.now() - timedelta(days=30),
+            review_task__state=ReviewTask.State.RESOLVED,
+            review_task__decided_at=F("occurred_at"),
+            review_task__reviewer_id=F("user_id"),
+            reversals__isnull=True,
+        )
+        .select_related("review_task")
+        .order_by("-occurred_at", "id")[:400]
+    )
+    return [event for event in events if event.pk.int % 20 == 0][:10]
+
+
 def _admin(request: HttpRequest) -> AppUserProfile | None:
     profile = _member(request)
     if profile is None or not profile.is_admin():
@@ -265,6 +373,36 @@ def _parse_decimal(raw: object, *, name: str, allow_blank: bool = False) -> Deci
     if not value.is_finite() or abs(value) > Decimal("10000"):
         raise contributions.ContributionAdminError(f"{name} is out of range")
     return value
+
+
+def _flag_sampled_review(payload: dict[str, Any], actor: Any) -> str:
+    stale = "this review decision has changed; reload the spot checks"
+    try:
+        event_id = UUID(str(payload.get("event_id", "")))
+    except ValueError as exc:
+        raise contributions.ContributionAdminError(stale) from exc
+    with transaction.atomic():
+        event = ContributionEvent.objects.filter(
+            pk=event_id,
+            kind=ContributionKind.REVIEW_RESOLVED,
+            state=ContributionEvent.State.SETTLED,
+            reversals__isnull=True,
+        ).first()
+        if event is None:
+            raise contributions.ContributionAdminError(stale)
+        task = ReviewTask.objects.select_for_update().filter(pk=event.review_task_id).first()
+        if (
+            task is None
+            or task.decided_at != event.occurred_at
+            or task.reviewer_id != event.user_id
+        ):
+            raise contributions.ContributionAdminError(stale)
+        contributions.admin_flag_review_wrong(
+            task=task,
+            note=str(payload.get("note", "")),
+            actor=actor,
+        )
+    return f"flagged review {task.pk}"
 
 
 def _apply_admin_action(action: str, payload: dict[str, Any], actor: Any) -> str:
@@ -305,17 +443,18 @@ def _apply_admin_action(action: str, payload: dict[str, Any], actor: Any) -> str
             actor=actor,
         )
         return f"flagged review {task.pk}"
+    if action == "flag_sampled_review":
+        return _flag_sampled_review(payload, actor)
     if action == "weights":
         specs: dict[str, contributions.WeightSpec] = {}
         for kind, _label in contributions.iter_kinds():
             base = _parse_decimal(payload.get(f"{kind}__base"), name=f"{kind} base")
             per_unit = _parse_decimal(payload.get(f"{kind}__per_unit"), name=f"{kind} per unit")
             cap = _parse_decimal(payload.get(f"{kind}__cap"), name=f"{kind} cap", allow_blank=True)
-            own = _parse_decimal(payload.get(f"{kind}__own"), name=f"{kind} own-upload")
-            assert base is not None and per_unit is not None and own is not None
-            if base < 0 or per_unit < 0 or own < 0 or (cap is not None and cap < 0):
+            assert base is not None and per_unit is not None
+            if base < 0 or per_unit < 0 or (cap is not None and cap < 0):
                 raise contributions.ContributionAdminError("weights cannot be negative")
-            specs[kind] = contributions.WeightSpec(base, per_unit, cap, own)
+            specs[kind] = contributions.WeightSpec(base, per_unit, cap)
         version = contributions.save_weights(specs, actor=actor)
         return f"saved weights version {version}"
     if action == "erase":
@@ -326,10 +465,7 @@ def _apply_admin_action(action: str, payload: dict[str, Any], actor: Any) -> str
         return f"erased contribution data of {user.get_username()}"
     if action == "settle":
         report = contributions.settle()
-        return (
-            f"settled {report.settled}, voided {report.voided}, "
-            f"clawed back {report.clawed_back}, pruned {report.pruned}"
-        )
+        return f"clawed back {report.clawed_back}, pruned {report.pruned}"
     raise contributions.ContributionAdminError("unknown action")
 
 
@@ -371,7 +507,6 @@ def contributions_admin(request: HttpRequest) -> HttpResponseBase:
                         "base_points": _decimal_str(spec.base_points),
                         "per_unit_points": _decimal_str(spec.per_unit_points),
                         "cap": _decimal_str(spec.cap) if spec.cap is not None else None,
-                        "own_upload_multiplier": _decimal_str(spec.own_upload_multiplier),
                     }
                     for kind, spec in weights.items()
                 },
@@ -389,7 +524,7 @@ def contributions_admin(request: HttpRequest) -> HttpResponseBase:
                 (kind, label, weights[kind]) for kind, label in contributions.iter_kinds()
             ],
             "recent": recent,
-            "hold_days": contributions.hold_period().days,
+            "spot_checks": _review_spot_checks(),
         },
         status=400 if error else 200,
     )

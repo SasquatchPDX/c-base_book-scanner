@@ -27,9 +27,12 @@ from . import (
     intake_progress,
     request_limits,
 )
+from .contributions_views import action_estimate, points_label
 from .models import (
+    ContributionKind,
     ImportJob,
 )
+from .upload_contributions import points_for_import
 from .view_helpers import (
     _active_library_profile,
     _cleanup_staged_upload,
@@ -59,6 +62,7 @@ def upload_file(request: HttpRequest) -> HttpResponseBase:
                     for extension in sorted(intake.SUPPORTED_FORMATS)
                 ),
                 "audiobook_service_url": intake.audiobook_service_url(),
+                "upload_points": action_estimate(ContributionKind.UPLOAD_ACCEPTED, profile.user_id),
             },
         )
 
@@ -178,5 +182,19 @@ def import_status(
         "updated_at": job.updated_at.isoformat(),
     }
     if _wants_html(request):
-        return render(request, "core/import_status.html", {"job": job, "payload": payload})
+        profile = _active_library_profile(request)
+        points = (
+            points_for_import(job)
+            if profile is not None and profile.user_id == job.uploader_id
+            else None
+        )
+        return render(
+            request,
+            "core/import_status.html",
+            {
+                "job": job,
+                "payload": payload,
+                "points_awarded": points_label(points) if points and points > 0 else "",
+            },
+        )
     return JsonResponse(payload)

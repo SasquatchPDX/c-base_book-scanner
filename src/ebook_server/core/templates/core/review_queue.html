@@ -61,7 +61,7 @@
         runner-up by more than {{ batch_ambiguity_margin|floatformat:2 }}. Other selected
         tasks stay open for individual review. At most {{ batch_max_tasks }} tasks per batch.
       </p>
-      <button type="submit">Accept top candidate for selected</button>
+      <button type="submit">Accept top candidate for selected{% if review_points is not None %} · up to +{{ review_points }} per review{% endif %}</button>
     </div>
     <div class="list-stack">
       {% for row in rows %}

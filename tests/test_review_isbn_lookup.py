@@ -7,15 +7,18 @@ distinct verified book is accepted automatically; several are shown for choice.
 
 from __future__ import annotations
 
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
 import pytest
-from django.test import Client
+from django.test import Client, override_settings
 
 from ebook_server.core import metadata_search, review_accept, review_identification
 from ebook_server.core.models import (
     Book,
+    ContributionEvent,
+    ContributionKind,
     Identifier,
     ImportJob,
     MetadataCandidate,
@@ -104,6 +107,7 @@ def test_invalid_isbn_is_rejected_without_queueing_a_search(
 
 
 @pytest.mark.django_db(transaction=True)
+@override_settings(BOOK_SCANNER_CONTRIBUTIONS_ENABLED=True)
 def test_isbn_lookup_queries_by_isbn_only_and_verifies_the_returned_record(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -141,6 +145,9 @@ def test_isbn_lookup_queries_by_isbn_only_and_verifies_the_returned_record(
     assert str(task.selected_candidate_id) == best_id
     assert task.reviewer is not None
     assert task.reviewer.get_username() == "isbn-verified"
+    award = ContributionEvent.objects.get(review_task=task, kind=ContributionKind.REVIEW_RESOLVED)
+    assert award.user_id == task.reviewer_id
+    assert award.state == ContributionEvent.State.SETTLED and award.points == Decimal("3")
     assert task.decision_payload["resolution_source"] == "reviewer_isbn"
     assert task.decision_payload["isbn"] == DUNE_13
     book = task.resolved_book
@@ -340,6 +347,7 @@ def test_failed_isbn_lookup_keeps_earlier_candidates(
 
 
 @pytest.mark.django_db(transaction=True)
+@override_settings(BOOK_SCANNER_CONTRIBUTIONS_ENABLED=True)
 def test_isbn_lookup_works_for_scan_reviews(monkeypatch: pytest.MonkeyPatch) -> None:
     client, scan_job = _scan_review(monkeypatch, "isbn-scan")
     task = ReviewTask.objects.get(scan_job=scan_job)
@@ -357,6 +365,9 @@ def test_isbn_lookup_works_for_scan_reviews(monkeypatch: pytest.MonkeyPatch) -> 
     assert task.inferred_title == "Provisional Title"
     assert task.state == ReviewTask.State.RESOLVED
     assert task.decision_payload["resolution_source"] == "reviewer_isbn"
+    award = ContributionEvent.objects.get(review_task=task, kind=ContributionKind.REVIEW_RESOLVED)
+    assert award.user_id == task.reviewer_id
+    assert award.state == ContributionEvent.State.SETTLED and award.points == Decimal("3")
     scan_job = ScanJob.objects.get(pk=scan_job.pk)
     assert scan_job.book is not None
     assert scan_job.book.title == "Dune"

@@ -1,4 +1,4 @@
-"""Run contribution settlement (#27): void, settle, claw back, prune past retention."""
+"""Maintain the contribution ledger and reconcile legacy awards."""
 
 from __future__ import annotations
 
@@ -13,9 +13,8 @@ from ebook_server.jobs import get_queue
 
 class Command(BaseCommand):
     help = (
-        "Settle contribution events whose hold period has passed, void or claw back "
-        "reversed outcomes, and fold events past the retention period into monthly "
-        "totals. Idempotent; meant to run daily (see deploy/systemd)."
+        "Reconcile legacy contribution events, claw back reversed outcomes, and "
+        "fold expired detail into monthly totals. Run daily (see deploy/systemd)."
     )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -40,7 +39,6 @@ class Command(BaseCommand):
         self.stdout.write(
             self.style.SUCCESS(
                 f"settled {report.settled}, voided {report.voided}, clawed back "
-                f"{report.clawed_back}, pruned {report.pruned}, still pending "
-                f"{report.still_pending}, errors {len(report.errors)}",
+                f"{report.clawed_back}, pruned {report.pruned}, errors {len(report.errors)}",
             ),
         )

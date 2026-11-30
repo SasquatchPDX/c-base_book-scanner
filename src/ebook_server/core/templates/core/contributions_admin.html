@@ -6,7 +6,7 @@
       <p class="eyebrow">Admin</p>
       <h1>Contribution recognition</h1>
     </div>
-    <span>hold period {{ hold_days }} days · weights v{{ weight_version }}</span>
+    <span>Weights v{{ weight_version }}</span>
   </div>
   {% if message %}<p class="status status-success" role="status">{{ message }}</p>{% endif %}
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
@@ -23,7 +23,7 @@
     </section>
     <section class="action-panel">
       <h2>Void an event</h2>
-      <p class="muted">A pending event is voided; a settled one gets a clawback.</p>
+      <p class="muted">Voiding an award records a clawback.</p>
       <form method="post">{% csrf_token %}<input type="hidden" name="action" value="void">
         <label>Event id<input name="event_id" required></label>
         <label>Reason<input name="reason" required maxlength="255"></label>
@@ -56,16 +56,15 @@
             <label>Base<input name="{{ kind }}__base" value="{{ spec.base_points }}" required></label>
             <label>Per page<input name="{{ kind }}__per_unit" value="{{ spec.per_unit_points }}" required></label>
             <label>Cap per job (blank: none)<input name="{{ kind }}__cap" value="{{ spec.cap|default_if_none:'' }}"></label>
-            <label>Own-upload multiplier<input name="{{ kind }}__own" value="{{ spec.own_upload_multiplier }}" required></label>
           </fieldset>
         {% endfor %}
         <button type="submit">Save new version</button>
       </form>
     </section>
     <section class="action-panel">
-      <h2>Settlement</h2>
-      <p class="muted">Normally run daily by <code>manage.py settle_contributions</code>.</p>
-      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="settle"><button class="secondary" type="submit">Run settlement now</button></form>
+      <h2>Ledger maintenance</h2>
+      <p class="muted">Check reversals and apply retention. This also runs daily via <code>manage.py settle_contributions</code>.</p>
+      <form method="post">{% csrf_token %}<input type="hidden" name="action" value="settle"><button class="secondary" type="submit">Run maintenance now</button></form>
     </section>
     <section class="action-panel danger-zone">
       <h2>Member data (GDPR)</h2>
@@ -80,6 +79,28 @@
       </form>
     </section>
   </div>
+  <section class="action-panel">
+    <h2>Review spot checks</h2>
+    <p class="muted">A sample of recent identifying decisions. Open a review to check its evidence before flagging it.</p>
+    <ul>
+      {% for event in spot_checks %}
+        <li>
+          <a href="{% url 'review-detail' event.review_task_id %}?view=html">{{ event.review_task.inferred_title|default:event.review_task.source_filename }}</a> · review #{{ event.review_task_id }} · {{ event.occurred_at|date:"Y-m-d" }}
+          <details>
+            <summary>Flag this decision</summary>
+            <form method="post">{% csrf_token %}
+              <input type="hidden" name="action" value="flag_sampled_review">
+              <input type="hidden" name="event_id" value="{{ event.id }}">
+              <label>Note<input name="note" maxlength="2000"></label>
+              <button type="submit">Flag as wrong</button>
+            </form>
+          </details>
+        </li>
+      {% empty %}
+        <li>No reviews in the current sample.</li>
+      {% endfor %}
+    </ul>
+  </section>
   <section>
     <h2>Latest ledger entries</h2>
     <div class="list-stack">

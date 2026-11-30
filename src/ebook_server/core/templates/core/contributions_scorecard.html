@@ -1,21 +1,35 @@
 {% extends "core/base.html" %}
-{% block title %}My contributions · ebooklib{% endblock %}
+{% block title %}My profile · ebooklib{% endblock %}
 {% block content %}
   <div class="section-heading">
     <div>
       <p class="eyebrow">Only you can see this page</p>
-      <h1>My contributions</h1>
+      <h1>My profile</h1>
     </div>
-    <a href="{% url 'contributions-stats' %}?view=html">What members did together</a>
+    {% if admin_link %}<a href="{% url 'contributions-admin' %}?view=html">Recognition admin</a>{% endif %}
   </div>
+  <section id="account">
+    <dl class="metadata">
+      <div><dt>Username</dt><dd>{{ account.username }}</dd></div>
+      <div><dt>Email</dt><dd>{{ account.email|default:"—" }}</dd></div>
+      <div><dt>Role</dt><dd>{{ role_label }}</dd></div>
+      <div><dt>Member since</dt><dd>{{ account.member_since|date:"Y-m-d" }}</dd></div>
+    </dl>
+  </section>
+  {% if card %}
+  <section id="contributions" aria-labelledby="profile-contributions-heading">
+    <div class="section-heading">
+      <h2 id="profile-contributions-heading">My contributions</h2>
+      <a href="{% url 'contributions-stats' %}?view=html">What members did together</a>
+    </div>
   {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-  <section class="stats" aria-label="Your points">
+  <section class="stats profile-points" aria-label="Your points">
     <div><strong>{{ card.season_points }}</strong><span>points this season (since {{ card.season_start|date:"Y-m-d" }})</span></div>
     <div><strong>{{ card.all_time_points }}</strong><span>points all time</span></div>
-    <div><strong>{{ card.pending_total }}</strong><span>outcomes waiting out the {{ hold_days }}-day hold</span></div>
+    {% if season_rank %}<div><strong>#{{ season_rank }}</strong><span>season rank</span></div>{% endif %}
     <div><strong>{% if card.accuracy.percent is not None %}{{ card.accuracy.percent }}%{% else %}–{% endif %}</strong><span>review decisions that held up ({{ card.accuracy.held_up }} of {{ card.accuracy.decided }})</span></div>
   </section>
-  <p class="muted">Points come only from outcomes that hold up: a resolved review or a scan finished into the library counts once the {{ hold_days }}-day hold has passed without the decision being reopened, redone or the book deleted. Uploads, claims and time spent earn nothing. Reviewing your own upload earns half.</p>
+  <p class="muted">Earn points when an upload adds a new book or format, a review is resolved or a scan joins the library. Later corrections can reverse an award. The daily soft cap can reduce points.</p>
   <section>
     <div class="section-heading"><h2>Work you can pick up</h2><a href="{% url 'review-queue' %}?view=html">Review queue</a></div>
     <p>{{ open_work }} open review{{ open_work|pluralize }} you can resolve.</p>
@@ -26,10 +40,10 @@
       {% for event in card.recent %}
         <article class="review-row">
           <div class="grow">
-            <h3>{{ event.get_kind_display }}{% if event.own_upload %} <span class="muted">(own upload)</span>{% endif %}</h3>
+            <h3>{{ event.get_kind_display }}</h3>
             <p class="muted">{{ event.occurred_at|date:"Y-m-d H:i" }}{% if event.review_task_id %} · review #{{ event.review_task_id }}{% endif %}{% if event.reason %} · {{ event.reason }}{% endif %}</p>
           </div>
-          <span class="status status-{{ event.state }}">{{ event.get_state_display }}{% if event.points is not None %} · {{ event.points }}{% endif %}</span>
+          <span class="status status-{{ event.state }}">{% if event.points is not None %}{{ event.points }} points{% else %}{{ event.get_state_display }}{% endif %}</span>
         </article>
       {% empty %}
         <p class="empty-state">No recorded outcomes yet.</p>
@@ -63,4 +77,6 @@
       <button class="danger" type="submit">Erase my contribution history</button>
     </form>
   </section>
+  </section>
+  {% endif %}
 {% endblock %}

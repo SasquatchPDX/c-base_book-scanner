@@ -1,20 +1,4 @@
-"""Contribution recognition: ledger emitters, settlement, scorecards (#27).
-
-Design: docs/design/27-contribution-recognition.md; operator notes: docs/contributions.md.
-
-Rules this module enforces:
-
-- Points only for *verified outcomes*: a resolved review and a scan job finished into
-  the library. Uploads, claims, time spent, conversions and downloads earn nothing,
-  and nothing here is called from those paths.
-- Emitters only append a PENDING ``ContributionEvent`` with a snapshot of the outcome.
-  They never compute points, so no request does point arithmetic.
-- The settlement job (``settle``) compares each event's snapshot with the source rows.
-  A reversed outcome voids a PENDING event, or adds a negative CLAWBACK for a SETTLED
-  one. An outcome that still holds after the hold period settles; only then are points
-  computed, from the weight version recorded when the event happened.
-- Everything is a no-op while ``BOOK_SCANNER_CONTRIBUTIONS_ENABLED`` is false.
-"""
+"""Award verified library contributions and maintain the points ledger (#27, #242)."""
 
 from __future__ import annotations
 
@@ -52,7 +36,9 @@ from .models import (
 logger = structlog.get_logger(__name__)
 
 REVIEW_KINDS = frozenset({ContributionKind.REVIEW_RESOLVED, ContributionKind.REVIEW_UNIDENTIFIED})
-OUTCOME_KINDS = frozenset({*REVIEW_KINDS, ContributionKind.SCAN_COMPLETED})
+UPLOAD_KINDS = frozenset({ContributionKind.UPLOAD_ACCEPTED, ContributionKind.UPLOAD_IDENTIFIED})
+DAILY_CAP_KINDS = REVIEW_KINDS | UPLOAD_KINDS
+OUTCOME_KINDS = DAILY_CAP_KINDS | {ContributionKind.SCAN_COMPLETED}
 # Decisions that identify a book; MARK_UNIDENTIFIED is scored separately and the
 # search/edit decisions are not outcomes at all.
 _IDENTIFYING_DECISIONS = frozenset(
@@ -79,12 +65,6 @@ def leaderboard_enabled() -> bool:
     return enabled() and bool(getattr(settings, "BOOK_SCANNER_LEADERBOARD_ENABLED", False))
 
 
-def hold_period() -> timedelta:
-    return timedelta(
-        days=max(0, int(getattr(settings, "BOOK_SCANNER_CONTRIBUTIONS_HOLD_DAYS", 14)))
-    )
-
-
 def daily_soft_cap() -> Decimal:
     return Decimal(str(getattr(settings, "BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP", 50)))
 
@@ -103,18 +83,13 @@ class WeightSpec:
     base_points: Decimal
     per_unit_points: Decimal = Decimal("0")
     cap: Decimal | None = None
-    own_upload_multiplier: Decimal = Decimal("1")
 
 
 # Starting points from the design doc; admins override them with versioned rows.
 DEFAULT_WEIGHTS: dict[str, WeightSpec] = {
-    ContributionKind.REVIEW_RESOLVED: WeightSpec(
-        Decimal("3"), own_upload_multiplier=Decimal("0.5")
-    ),
-    ContributionKind.REVIEW_UNIDENTIFIED: WeightSpec(
-        Decimal("1"),
-        own_upload_multiplier=Decimal("0.5"),
-    ),
+    ContributionKind.REVIEW_RESOLVED: WeightSpec(Decimal("3")),
+    ContributionKind.REVIEW_UNIDENTIFIED: WeightSpec(Decimal("1")),
+    ContributionKind.UPLOAD_ACCEPTED: WeightSpec(Decimal("2")),
     ContributionKind.SCAN_COMPLETED: WeightSpec(
         Decimal("5"),
         per_unit_points=Decimal("0.05"),
@@ -136,7 +111,6 @@ def weights_for_version(version: int) -> dict[str, WeightSpec]:
             base_points=row.base_points,
             per_unit_points=row.per_unit_points,
             cap=row.cap,
-            own_upload_multiplier=row.own_upload_multiplier,
         )
     return weights
 
@@ -153,7 +127,6 @@ def save_weights(specs: dict[str, WeightSpec], *, actor: User | None) -> int:
                 base_points=spec.base_points,
                 per_unit_points=spec.per_unit_points,
                 cap=spec.cap,
-                own_upload_multiplier=spec.own_upload_multiplier,
                 created_by=actor,
             )
     logger.info("contribution_weights_saved", version=version)
@@ -163,15 +136,49 @@ def save_weights(specs: dict[str, WeightSpec], *, actor: User | None) -> int:
 # --- Emitters (called next to existing state transitions) ------------------------------
 
 
-def _create_event(**fields: Any) -> ContributionEvent | None:
-    """Insert one PENDING event; an existing (user, kind, outcome_key) row wins."""
+def award_event(
+    *, units: int = 0, owned_units: int | None = None, **fields: Any
+) -> ContributionEvent | None:
+    """Record an award at its current weight. Repeated deliveries reuse the same event."""
+    if not enabled():
+        return None
     lookup = {key: fields.pop(key) for key in ("user_id", "kind", "outcome_key")}
     try:
         with transaction.atomic():
-            event, _created = ContributionEvent.objects.get_or_create(**lookup, defaults=fields)
-    except IntegrityError:  # a concurrent emitter inserted the same outcome
+            # Serialize cap calculations for this member. A PostgreSQL NO KEY
+            # UPDATE lock still allows other transactions to reference the user.
+            if lookup["kind"] in DAILY_CAP_KINDS:
+                _lock_award_ledger(lookup["user_id"])
+            existing = ContributionEvent.objects.filter(**lookup).first()
+            if existing is not None:
+                return existing
+            now = timezone.now()
+            occurred_at = fields.setdefault("occurred_at", now)
+            version = fields.get("weight_version")
+            if version is None:
+                version = current_weight_version()
+                fields["weight_version"] = version
+            points, notes = _point_value(
+                lookup["kind"], lookup["user_id"], occurred_at, version, units, owned_units
+            )
+            event = ContributionEvent.objects.create(
+                **lookup,
+                **fields,
+                state=ContributionEvent.State.SETTLED,
+                points=points,
+                settled_at=now,
+                settle_after=occurred_at,
+                reason=". ".join(notes)[:255],
+            )
+            transaction.on_commit(lambda: cache.delete(COLLECTIVE_STATS_CACHE_KEY), robust=True)
+            return event
+    except IntegrityError:
+        # A concurrent replay can win the event or another import can reserve the hash.
         return ContributionEvent.objects.filter(**lookup).first()
-    return event
+
+
+def _lock_award_ledger(user_id: int) -> None:
+    User.objects.select_for_update(no_key=True).only("pk").get(pk=user_id)
 
 
 def _review_owner_id(task: ReviewTask) -> int | None:
@@ -185,7 +192,7 @@ def _review_owner_id(task: ReviewTask) -> int | None:
 
 
 def record_review_resolution(task: ReviewTask) -> ContributionEvent | None:
-    """Emit a pending event for a review a member just resolved.
+    """Award points for a review a member just resolved.
 
     Automatic resolutions (no reviewer) earn nothing. Never raises: recognition must
     not break the review workflow.
@@ -206,7 +213,7 @@ def record_review_resolution(task: ReviewTask) -> ContributionEvent | None:
         else:
             return None
         decided_at = task.decided_at
-        return _create_event(
+        return award_event(
             user_id=task.reviewer_id,
             kind=kind,
             outcome_key=f"review:{task.pk}:{decided_at.isoformat()}",
@@ -216,11 +223,9 @@ def record_review_resolution(task: ReviewTask) -> ContributionEvent | None:
                 "book_id": book_id,
             },
             own_upload=_review_owner_id(task) == task.reviewer_id,
-            weight_version=current_weight_version(),
             review_task_id=task.pk,
             book_id=book_id,
             occurred_at=decided_at,
-            settle_after=decided_at + hold_period(),
         )
     except Exception:
         logger.exception("contribution_review_emit_failed", review_task_id=task.pk)
@@ -290,20 +295,25 @@ def _active_page_owners(scan_job: ScanJob) -> dict[int, int]:
 
 
 def record_scan_completion(scan_job: ScanJob) -> list[ContributionEvent]:
-    """Emit pending events for each member whose pages are in the finished job."""
+    """Award points to the members whose final pages reached the library."""
     if not enabled():
         return []
     try:
-        if scan_job.state != ScanJob.State.COMPLETE or scan_job.finished_at is None:
+        if (
+            scan_job.state != ScanJob.State.COMPLETE
+            or scan_job.finished_at is None
+            or not _scan_has_library_variant(scan_job)
+        ):
             return []
-        user_ids = set(_active_page_owners(scan_job))
-        if not user_ids and scan_job.operator_id is not None:
-            user_ids = {scan_job.operator_id}
+        owners = _active_page_owners(scan_job)
+        total_pages = sum(owners.values())
+        if not owners and scan_job.operator_id is not None:
+            owners[scan_job.operator_id] = 0
         finished_at = scan_job.finished_at
         version = current_weight_version()
         events: list[ContributionEvent] = []
-        for user_id in sorted(user_ids):
-            event = _create_event(
+        for user_id, page_count in sorted(owners.items()):
+            event = award_event(
                 user_id=user_id,
                 kind=ContributionKind.SCAN_COMPLETED,
                 outcome_key=f"scan:{scan_job.pk}:{finished_at.isoformat()}",
@@ -312,7 +322,8 @@ def record_scan_completion(scan_job: ScanJob) -> list[ContributionEvent]:
                 scan_job_id=scan_job.pk,
                 book_id=scan_job.book_id,
                 occurred_at=finished_at,
-                settle_after=finished_at + hold_period(),
+                units=total_pages,
+                owned_units=page_count,
             )
             if event is not None:
                 events.append(event)
@@ -393,10 +404,14 @@ def outcome_holds(event: ContributionEvent) -> tuple[bool, str]:
         return _review_outcome_holds(event)
     if event.kind == ContributionKind.SCAN_COMPLETED:
         return _scan_outcome_holds(event)
+    if event.kind in UPLOAD_KINDS:
+        from . import upload_contributions
+
+        return upload_contributions.outcome_holds(event)
     return True, ""
 
 
-# --- Point computation (settlement only) -----------------------------------------------
+# --- Point computation -----------------------------------------------------------------
 
 
 def _quantize(value: Decimal) -> Decimal:
@@ -409,11 +424,11 @@ def _day_bounds(moment: datetime) -> tuple[datetime, datetime]:
     return start, start + timedelta(days=1)
 
 
-def _settled_review_points_on_day(user_id: int, moment: datetime) -> Decimal:
+def _awarded_points_on_day(user_id: int, moment: datetime) -> Decimal:
     start, end = _day_bounds(moment)
     total = ContributionEvent.objects.filter(
         user_id=user_id,
-        kind__in=REVIEW_KINDS,
+        kind__in=DAILY_CAP_KINDS,
         state=ContributionEvent.State.SETTLED,
         occurred_at__gte=start,
         occurred_at__lt=end,
@@ -421,36 +436,77 @@ def _settled_review_points_on_day(user_id: int, moment: datetime) -> Decimal:
     return Decimal(total or 0)
 
 
-def compute_points(event: ContributionEvent) -> tuple[Decimal, list[str]]:
-    """Points for a verified outcome, with the notes explaining each multiplier."""
-    spec = weights_for_version(event.weight_version).get(event.kind)
+def _point_value(
+    kind: str,
+    user_id: int,
+    moment: datetime,
+    version: int,
+    units: int = 0,
+    owned_units: int | None = None,
+) -> tuple[Decimal, list[str]]:
+    weight_kind = (
+        ContributionKind.REVIEW_RESOLVED if kind == ContributionKind.UPLOAD_IDENTIFIED else kind
+    )
+    spec = weights_for_version(version).get(weight_kind)
     if spec is None:
         return Decimal("0"), ["no weight for this kind"]
     notes: list[str] = []
-    if event.kind in REVIEW_KINDS:
+    if kind in DAILY_CAP_KINDS:
         points = spec.base_points
-        if event.own_upload and spec.own_upload_multiplier != 1:
-            points *= spec.own_upload_multiplier
-            notes.append(f"own upload x{spec.own_upload_multiplier}")
         cap = daily_soft_cap()
-        if cap > 0 and _settled_review_points_on_day(event.user_id, event.occurred_at) >= cap:
+        if cap > 0 and _awarded_points_on_day(user_id, moment) >= cap:
             points *= SOFT_CAP_MULTIPLIER
             notes.append(f"daily soft cap x{SOFT_CAP_MULTIPLIER}")
         return _quantize(points), notes
-    if event.kind == ContributionKind.SCAN_COMPLETED and event.scan_job is not None:
-        owners = _active_page_owners(event.scan_job)
-        total_pages = sum(owners.values())
-        job_points = spec.base_points + spec.per_unit_points * total_pages
+    if kind == ContributionKind.SCAN_COMPLETED:
+        job_points = spec.base_points + spec.per_unit_points * units
         if spec.cap is not None and job_points > spec.cap:
             job_points = spec.cap
             notes.append(f"capped at {spec.cap}")
-        if total_pages == 0:
-            share = Decimal("1") if event.user_id == event.scan_job.operator_id else Decimal("0")
-        else:
-            share = Decimal(owners.get(event.user_id, 0)) / Decimal(total_pages)
-            notes.append(f"{owners.get(event.user_id, 0)}/{total_pages} final pages")
-        return _quantize(job_points * share), notes
+        if units and owned_units is not None:
+            job_points *= Decimal(owned_units) / Decimal(units)
+            notes.append(f"{owned_units}/{units} final pages")
+        return _quantize(job_points), notes
     return Decimal("0"), []
+
+
+def compute_points(event: ContributionEvent) -> tuple[Decimal, list[str]]:
+    """Reconstruct an award for an outcome written before immediate points."""
+    units, owned_units = 0, None
+    if event.scan_job is not None and event.kind == ContributionKind.SCAN_COMPLETED:
+        owners = _active_page_owners(event.scan_job)
+        units, owned_units = sum(owners.values()), owners.get(event.user_id, 0)
+        if not units and event.user_id != event.scan_job.operator_id:
+            return Decimal("0"), []
+    return _point_value(
+        event.kind, event.user_id, event.occurred_at, event.weight_version, units, owned_units
+    )
+
+
+def preview_points(
+    kind: str,
+    *,
+    user_id: int,
+    units: int = 0,
+    owned_units: int | None = None,
+    now: datetime | None = None,
+) -> Decimal:
+    """Estimate an award using the current weights and award history."""
+    return _point_value(
+        kind, user_id, now or timezone.now(), current_weight_version(), units, owned_units
+    )[0]
+
+
+def preview_scan_points(scan_job: ScanJob, *, user_id: int) -> Decimal:
+    owners = _active_page_owners(scan_job)
+    if not owners and scan_job.operator_id != user_id:
+        return Decimal("0")
+    return preview_points(
+        ContributionKind.SCAN_COMPLETED,
+        user_id=user_id,
+        units=sum(owners.values()),
+        owned_units=owners.get(user_id, 0),
+    )
 
 
 # --- Settlement --------------------------------------------------------------------------
@@ -463,7 +519,6 @@ class SettlementReport:
     voided: int = 0
     clawed_back: int = 0
     pruned: int = 0
-    still_pending: int = 0
     errors: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict[str, Any]:
@@ -515,7 +570,7 @@ def _clawback(
 
 
 def settle(*, now: datetime | None = None) -> SettlementReport:
-    """Void, settle and claw back events; prune detail past retention. Idempotent."""
+    """Reconcile legacy awards and reversals, then apply detail retention."""
     report = SettlementReport()
     if not enabled():
         report.skipped = True
@@ -539,20 +594,20 @@ def settle(*, now: datetime | None = None) -> SettlementReport:
                 )
                 if event.state != ContributionEvent.State.PENDING:
                     continue
+                if event.kind in DAILY_CAP_KINDS:
+                    _lock_award_ledger(event.user_id)
                 holds, why = outcome_holds(event)
                 if not holds:
                     _void(event, why, now=now, actor=None)
                     report.voided += 1
-                elif event.settle_after <= now:
+                else:
                     points, notes = compute_points(event)
                     event.points = points
                     event.state = ContributionEvent.State.SETTLED
                     event.settled_at = now
-                    event.reason = "; ".join(notes)[:255]
+                    event.reason = ". ".join(notes)[:255]
                     event.save(update_fields=["points", "state", "settled_at", "reason"])
                     report.settled += 1
-                else:
-                    report.still_pending += 1
         except Exception as exc:  # one bad row must not stop the run
             logger.exception("contribution_settle_failed", event_id=str(event_id))
             report.errors.append(f"{event_id}: {exc}")
@@ -797,22 +852,16 @@ def scorecard(user: User, *, now: datetime | None = None) -> dict[str, Any]:
     all_time = Decimal(settled.aggregate(p=Sum("points"))["p"] or 0) + Decimal(archived or 0)
     start = season_start(now)
     season_points = settled.filter(settled_at__gte=start).aggregate(p=Sum("points"))["p"]
-    pending = {
-        row["kind"]: row["n"]
-        for row in events.filter(state=ContributionEvent.State.PENDING)
-        .values("kind")
-        .annotate(n=Count("pk"))
-    }
     preference = ContributorPreference.objects.filter(user=user).first()
     return {
         "all_time_points": _quantize(all_time),
         "season_points": _quantize(Decimal(season_points or 0)),
         "season_start": start,
-        "pending_counts": pending,
-        "pending_total": sum(pending.values()),
         "accuracy": _accuracy(user.pk),
         "recent": list(
-            events.select_related("review_task", "scan_job").order_by("-occurred_at")[:50],
+            events.exclude(state=ContributionEvent.State.PENDING)
+            .select_related("review_task", "scan_job")
+            .order_by("-occurred_at")[:50],
         ),
         "preference": preference,
     }
@@ -884,8 +933,7 @@ def collective_stats(*, now: datetime | None = None) -> dict[str, Any]:
     return stats
 
 
-def leaderboard(*, period: str = "season", now: datetime | None = None) -> list[dict[str, Any]]:
-    """Opted-in, non-excluded, enabled members only, ranked by settled points."""
+def _ranked_contributors(period: str, now: datetime | None) -> list[tuple[int, str, Decimal]]:
     visible = ContributorPreference.objects.filter(
         leaderboard_opt_in=True,
         excluded_from_leaderboard=False,
@@ -915,15 +963,41 @@ def leaderboard(*, period: str = "season", now: datetime | None = None) -> list[
         ((user_id, points) for user_id, points in totals.items() if points > 0),
         key=lambda item: (-item[1], handles[item[0]].casefold()),
     )
+    return [(user_id, handles[user_id], points) for user_id, points in ranked]
+
+
+def leaderboard(
+    *,
+    period: str = "season",
+    now: datetime | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Opted-in, non-excluded, enabled members only, ranked by settled points."""
     return [
         {
             "rank": index,
-            "handle": handles[user_id],
+            "handle": handle,
             "points": _quantize(points),
             "accuracy_percent": _accuracy(user_id)["percent"],
         }
-        for index, (user_id, points) in enumerate(ranked, start=1)
+        for index, (user_id, handle, points) in enumerate(
+            _ranked_contributors(period, now)[:limit], start=1
+        )
     ]
+
+
+def leaderboard_rank(
+    user_id: int, *, period: str = "season", now: datetime | None = None
+) -> int | None:
+    """Return a member's board rank using the same visibility and ordering rules."""
+    return next(
+        (
+            index
+            for index, (member_id, _, _) in enumerate(_ranked_contributors(period, now), start=1)
+            if member_id == user_id
+        ),
+        None,
+    )
 
 
 # --- GDPR: export and erase ----------------------------------------------------------------

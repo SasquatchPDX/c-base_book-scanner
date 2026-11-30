@@ -47,6 +47,34 @@
         </nav>
       </section>
     </div>
+    <aside class="landing-sidebar">
+    {% if help_library %}
+      <section class="action-panel landing-contribute" aria-labelledby="help-library-heading">
+        <h2 id="help-library-heading">Help the library</h2>
+        <ul>
+          <li><a href="{% url 'review-queue' %}?view=html&amp;has_candidates=yes&amp;sort=-confidence">Review a book</a>{% if help_library.review_points is not None %} · +{{ help_library.review_points }}{% endif %}</li>
+          <li><a href="{% url 'imports-upload' %}">Upload a book</a>{% if help_library.upload_points is not None %} · +{{ help_library.upload_points }} per new book or format{% endif %}</li>
+          <li><a href="{% url 'scan-jobs' %}?view=html">Scan a book</a></li>
+        </ul>
+        <p>{{ help_library.reviews_available }} open review{{ help_library.reviews_available|pluralize }} you can resolve.</p>
+        <p class="muted">{{ help_library.stats.reviews_this_month }} reviews resolved this month. <a href="{% url 'contributions-stats' %}?view=html">Library-wide activity</a></p>
+      </section>
+    {% endif %}
+    {% if season_leaders %}
+      <section class="action-panel landing-contribute" aria-labelledby="season-leaders-heading">
+        <h2 id="season-leaders-heading">Season leaderboard</h2>
+        {% if season_leaders.rows %}
+          <ol class="season-leaders">
+            {% for row in season_leaders.rows %}<li><span>{{ row.handle }}</span><strong>{{ row.points|floatformat:"-2" }}</strong></li>{% endfor %}
+          </ol>
+        {% else %}
+          <p>No season rankings yet.</p>
+        {% endif %}
+        {% if season_leaders.own_rank %}<p>Your rank is #{{ season_leaders.own_rank }}.</p>
+        {% elif season_leaders.show_invite %}<p><a href="{% url 'member-profile' %}?view=html#contributions">Join the leaderboard</a> using a display handle.</p>{% endif %}
+        <a href="{% url 'contributions-leaderboard' %}?view=html">View full leaderboard</a>
+      </section>
+    {% endif %}
     {% if facet_groups %}
       <nav class="facet-sidebar" aria-label="Browse by facet">
         <h2 class="facet-sidebar-title">Browse by</h2>
@@ -62,5 +90,6 @@
         {% endfor %}
       </nav>
     {% endif %}
+    </aside>
   </div>
 {% endblock %}
