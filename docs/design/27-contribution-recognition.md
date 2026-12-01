@@ -7,6 +7,10 @@
   not inflate points), #28 (cleanup campaigns need facets), #55 (scanner
   workflow).
 
+The original design is preserved below for context. Issue #242 supersedes its
+reward timing, upload policy and own-upload weighting. The current rules and
+upgrade steps are in [Contribution recognition](../contributions.md).
+
 ## 1. Problem
 
 Reviewing imports, scanning physical books and cleaning up metadata is volunteer

@@ -35,8 +35,6 @@ from ebook_server.core.models import (
     get_or_create_profile,
 )
 
-AFTER_HOLD = timedelta(days=15)
-
 
 @pytest.mark.django_db(transaction=True)
 def test_shared_candidate_accept_and_batch_emit_human_review_events(enabled: Any) -> None:
@@ -65,7 +63,8 @@ def test_shared_candidate_accept_and_batch_emit_human_review_events(enabled: Any
     assert set(events.values_list("review_task_id", flat=True)) == {direct.pk, batched.pk}
     assert set(events.values_list("user_id", flat=True)) == {reviewer.user_id}
     assert set(events.values_list("kind", flat=True)) == {ContributionKind.REVIEW_RESOLVED}
-    assert set(events.values_list("state", flat=True)) == {ContributionEvent.State.PENDING}
+    assert set(events.values_list("state", flat=True)) == {ContributionEvent.State.SETTLED}
+    assert set(events.values_list("points", flat=True)) == {Decimal("3.00")}
     for event in events.select_related("review_task"):
         source = event.review_task
         assert source is not None
@@ -121,7 +120,7 @@ def test_multipart_confirmation_credits_one_review_not_each_part(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_automatic_reviewer_isbn_worker_does_not_award_points(
+def test_reviewer_isbn_lookup_awards_review_points_on_resolution(
     enabled: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from tests.test_review_isbn_lookup import DUNE_13, _edition
@@ -135,15 +134,17 @@ def test_automatic_reviewer_isbn_worker_does_not_award_points(
     assert response.status_code == 202
     task.refresh_from_db()
     assert task.state == ReviewTask.State.RESOLVED
-    assert task.reviewer_id is not None  # Request attribution is not human confirmation.
-    assert not ContributionEvent.objects.exists()
+    assert task.reviewer_id is not None
+    assert dict(ContributionEvent.objects.values_list("kind", "points")) == {
+        ContributionKind.UPLOAD_ACCEPTED: Decimal("2.00"),
+        ContributionKind.REVIEW_RESOLVED: Decimal("3.00"),
+    }
 
 
 @pytest.fixture
 def enabled(settings: Any) -> Iterator[Any]:
     settings.BOOK_SCANNER_CONTRIBUTIONS_ENABLED = True
     settings.BOOK_SCANNER_LEADERBOARD_ENABLED = False
-    settings.BOOK_SCANNER_CONTRIBUTIONS_HOLD_DAYS = 14
     settings.BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP = 50
     settings.BOOK_SCANNER_CONTRIBUTIONS_RETENTION_MONTHS = 24
     cache.clear()
@@ -179,10 +180,6 @@ def _merge(client: Client, task: ReviewTask, book: Book) -> None:
     assert response.status_code == 200, response.content
 
 
-def _later() -> Any:
-    return timezone.now() + AFTER_HOLD
-
-
 # --- Defaults ----------------------------------------------------------------------------
 
 
@@ -192,8 +189,15 @@ def test_feature_and_leaderboard_are_off_by_default() -> None:
     defaults = Settings()
     assert defaults.contributions_enabled is False
     assert defaults.leaderboard_enabled is False
-    assert defaults.contributions_hold_days == 14
     assert defaults.contributions_retention_months == 24
+
+
+def test_legacy_dotenv_accepts_retired_hold_setting(tmp_path: Path) -> None:
+    from ebook_server.settings import Settings
+
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("BOOK_SCANNER_CONTRIBUTIONS_HOLD_DAYS=14\n", encoding="utf-8")
+    assert not hasattr(Settings(_env_file=dotenv), "contributions_hold_days")  # type: ignore[call-arg]
 
 
 @pytest.mark.django_db
@@ -208,19 +212,22 @@ def test_disabled_feature_records_nothing_and_hides_pages(settings: Any) -> None
     assert contributions.settle().skipped
     client = _client(admin)
     for url in (
-        "/me/contributions/",
         "/contributions/stats/",
         "/contributions/leaderboard/",
         "/contributions/admin/",
     ):
         assert client.get(url).status_code == 404, url
+    profile = client.get("/me/?view=html")
+    assert profile.status_code == 200 and b"My profile" in profile.content
+    assert b"My contributions" not in profile.content
+    assert client.get("/me/contributions/")["Location"] == "/me/?view=html"
 
 
 # --- Emitters and anti-gaming ------------------------------------------------------------
 
 
 @pytest.mark.django_db
-def test_review_resolution_records_one_pending_event_without_points(enabled: Any) -> None:
+def test_review_resolution_awards_points_once(enabled: Any) -> None:
     admin = _admin()
     operator = _member("op")
     task = _scan_review(operator.user)
@@ -229,8 +236,8 @@ def test_review_resolution_records_one_pending_event_without_points(enabled: Any
     event = ContributionEvent.objects.get()
     assert event.user_id == admin.user_id
     assert event.kind == ContributionKind.REVIEW_RESOLVED
-    assert event.state == ContributionEvent.State.PENDING
-    assert event.points is None  # points are computed by settlement, never in the request
+    assert event.state == ContributionEvent.State.SETTLED
+    assert event.points == Decimal("3.00")
     assert event.own_upload is False
 
     task.refresh_from_db()
@@ -239,32 +246,34 @@ def test_review_resolution_records_one_pending_event_without_points(enabled: Any
 
 
 @pytest.mark.django_db
-def test_settlement_waits_for_hold_period_then_settles(enabled: Any) -> None:
+def test_settlement_reconciles_legacy_pending_outcome_immediately(enabled: Any) -> None:
     admin = _admin()
     task = _scan_review(_member("op").user)
     _merge(_client(admin), task, Book.objects.create(title="Dune"))
 
+    ContributionEvent.objects.update(
+        state=ContributionEvent.State.PENDING,
+        points=None,
+        settled_at=None,
+        settle_after=timezone.now() + timedelta(days=14),
+    )
     report = contributions.settle()
-    assert report.settled == 0 and report.still_pending == 1
-    report = contributions.settle(now=_later())
     assert report.settled == 1
     event = ContributionEvent.objects.get()
     assert event.state == ContributionEvent.State.SETTLED
     assert event.points == Decimal("3.00")
-    assert contributions.settle(now=_later()).settled == 0  # idempotent
+    assert contributions.settle().settled == 0
 
 
 @pytest.mark.django_db
-def test_reviewing_own_upload_earns_half(enabled: Any) -> None:
+def test_reviewing_own_source_earns_full_points(enabled: Any) -> None:
     operator = _member("op")
     task = _scan_review(operator.user)
     _merge(_client(operator), task, Book.objects.create(title="Dune"))
 
-    contributions.settle(now=_later())
     event = ContributionEvent.objects.get()
     assert event.own_upload is True
-    assert event.points == Decimal("1.50")
-    assert "own upload" in event.reason
+    assert event.points == Decimal("3.00")
 
 
 @pytest.mark.django_db
@@ -273,7 +282,6 @@ def test_mark_unidentified_earns_unidentified_weight(enabled: Any) -> None:
     task = _scan_review(_member("op").user)
     response = _client(admin).post(f"/reviews/{task.pk}/unidentified/")
     assert response.status_code == 200
-    contributions.settle(now=_later())
     event = ContributionEvent.objects.get()
     assert event.kind == ContributionKind.REVIEW_UNIDENTIFIED
     assert event.points == Decimal("1.00")
@@ -324,7 +332,7 @@ def _stub_identification(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Non
 
 
 @pytest.mark.django_db(transaction=True)
-def test_uploads_earn_nothing(
+def test_valid_upload_waiting_for_review_immediately_earns_upload_points(
     enabled: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -332,15 +340,17 @@ def test_uploads_earn_nothing(
     from django.core.files.uploadedfile import SimpleUploadedFile
 
     _stub_identification(monkeypatch, tmp_path)
+    enabled.BOOK_SCANNER_QUEUE_URL = None
     uploader = _member("uploader")
     response = _client(uploader).post(
         "/imports/upload/",
         {"file": SimpleUploadedFile("x.pdf", b"%PDF-1.4\n%abc\n", "application/pdf")},
     )
     assert response.status_code == 201
-    assert ContributionEvent.objects.count() == 0
-    contributions.settle(now=_later())
-    assert ContributionEvent.objects.count() == 0
+    event = ContributionEvent.objects.get(user=uploader.user)
+    assert event.kind == ContributionKind.UPLOAD_ACCEPTED
+    assert event.state == ContributionEvent.State.SETTLED
+    assert event.points == Decimal("2.00")
 
 
 @pytest.mark.django_db
@@ -352,11 +362,32 @@ def test_daily_soft_cap_halves_points_after_cap(enabled: Any) -> None:
         task = _scan_review(_member(f"op{index}").user)
         _merge(client, task, Book.objects.create(title=f"Book {index}"))
 
-    contributions.settle(now=_later())
     points = list(
         ContributionEvent.objects.order_by("occurred_at").values_list("points", flat=True),
     )
     assert points == [Decimal("3.00"), Decimal("3.00"), Decimal("1.50")]
+
+
+@pytest.mark.django_db
+def test_upload_award_and_automatic_bonus_share_cap_and_review_weight(enabled: Any) -> None:
+    enabled.BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP = 2
+    uploader = _member("uploader")
+    contributions.save_weights(
+        {ContributionKind.REVIEW_RESOLVED: contributions.WeightSpec(Decimal("6"))},
+        actor=None,
+    )
+    outcome_key = "upload:sample"
+    upload = contributions.award_event(
+        kind=ContributionKind.UPLOAD_ACCEPTED, user_id=uploader.user_id, outcome_key=outcome_key
+    )
+    assert upload is not None and upload.points == Decimal("2.00")
+    preview = contributions.preview_points(
+        ContributionKind.UPLOAD_IDENTIFIED, user_id=uploader.user_id
+    )
+    bonus = contributions.award_event(
+        kind=ContributionKind.UPLOAD_IDENTIFIED, user_id=uploader.user_id, outcome_key=outcome_key
+    )
+    assert bonus is not None and bonus.points == preview == Decimal("3.00")
 
 
 @pytest.mark.django_db
@@ -373,17 +404,16 @@ def test_weight_versions_do_not_change_recorded_events(enabled: Any) -> None:
     second = _scan_review(_member("op2").user)
     _merge(client, second, Book.objects.create(title="New"))
 
-    contributions.settle(now=_later())
     by_task = dict(ContributionEvent.objects.values_list("review_task_id", "points"))
     assert by_task[first.pk] == Decimal("3.00")
     assert by_task[second.pk] == Decimal("10.00")
 
 
-# --- Reversals: void before settlement, clawback after -----------------------------------
+# --- Reversals ---------------------------------------------------------------------------
 
 
 @pytest.mark.django_db
-def test_reopened_review_voids_pending_event(enabled: Any) -> None:
+def test_reopened_review_claws_back_awarded_points(enabled: Any) -> None:
     admin = _admin()
     client = _client(admin)
     task = _scan_review(_member("op").user)
@@ -398,15 +428,16 @@ def test_reopened_review_voids_pending_event(enabled: Any) -> None:
     correction = ReviewDecisionCorrection.objects.get()
     assert correction.source == ReviewDecisionCorrection.Source.REOPENED
 
-    report = contributions.settle()  # voids early, no need to wait for the hold
-    assert report.voided == 1
-    event = ContributionEvent.objects.get()
-    assert event.state == ContributionEvent.State.VOIDED
-    assert event.points is None
+    report = contributions.settle()
+    assert report.clawed_back == 1
+    event = ContributionEvent.objects.get(kind=ContributionKind.CLAWBACK)
+    assert event.points == Decimal("-3.00")
+    assert event.reverses is not None
+    assert event.reverses.points == Decimal("3.00")
 
 
 @pytest.mark.django_db
-def test_redecided_by_someone_else_voids_first_and_credits_second(enabled: Any) -> None:
+def test_redecided_by_someone_else_claws_back_first_and_credits_second(enabled: Any) -> None:
     operator = _member("op")
     admin = _admin()
     task = _scan_review(operator.user)
@@ -414,12 +445,9 @@ def test_redecided_by_someone_else_voids_first_and_credits_second(enabled: Any) 
     task.refresh_from_db()
     _merge(_client(admin), task, Book.objects.create(title="Right"))
 
-    contributions.settle(now=_later())
-    states = {
-        event.user_id: (event.state, event.points) for event in ContributionEvent.objects.all()
-    }
-    assert states[operator.user_id] == (ContributionEvent.State.VOIDED, None)
-    assert states[admin.user_id] == (ContributionEvent.State.SETTLED, Decimal("3.00"))
+    assert contributions.settle().clawed_back == 1
+    assert contributions.scorecard(operator.user)["all_time_points"] == Decimal("0.00")
+    assert contributions.scorecard(admin.user)["all_time_points"] == Decimal("3.00")
 
 
 @pytest.mark.django_db
@@ -432,10 +460,8 @@ def test_redeciding_own_review_repeatedly_counts_once(enabled: Any) -> None:
         _merge(client, task, book)
         task.refresh_from_db()
 
-    contributions.settle(now=_later())
-    settled = ContributionEvent.objects.filter(state=ContributionEvent.State.SETTLED)
-    assert settled.count() == 1
-    assert ContributionEvent.objects.filter(state=ContributionEvent.State.VOIDED).count() == 2
+    assert contributions.settle().clawed_back == 2
+    assert contributions.scorecard(operator.user)["all_time_points"] == Decimal("3.00")
 
 
 @pytest.mark.django_db
@@ -444,13 +470,12 @@ def test_book_deleted_after_settlement_claws_back(enabled: Any) -> None:
     task = _scan_review(_member("op").user)
     book = Book.objects.create(title="Dune")
     _merge(_client(admin), task, book)
-    contributions.settle(now=_later())
 
     book_deletion.delete_book_safely(book)
     assert ReviewDecisionCorrection.objects.filter(
         source=ReviewDecisionCorrection.Source.BOOK_DELETED,
     ).exists()
-    report = contributions.settle(now=_later())
+    report = contributions.settle()
     assert report.clawed_back == 1
     clawback = ContributionEvent.objects.get(kind=ContributionKind.CLAWBACK)
     assert clawback.points == Decimal("-3.00")
@@ -459,7 +484,7 @@ def test_book_deleted_after_settlement_claws_back(enabled: Any) -> None:
         for points in ContributionEvent.objects.values_list("points", flat=True)
     )
     assert total == 0  # clawback symmetry
-    assert contributions.settle(now=_later()).clawed_back == 0  # never twice
+    assert contributions.settle().clawed_back == 0  # never twice
     assert contributions.scorecard(admin.user)["all_time_points"] == Decimal("0.00")
 
 
@@ -468,7 +493,6 @@ def test_admin_flagging_decision_wrong_claws_back(enabled: Any) -> None:
     admin = _admin()
     task = _scan_review(_member("op").user)
     _merge(_client(admin), task, Book.objects.create(title="Dune"))
-    contributions.settle(now=_later())
 
     response = _client(admin).post(
         "/contributions/admin/",
@@ -476,7 +500,7 @@ def test_admin_flagging_decision_wrong_claws_back(enabled: Any) -> None:
         content_type="application/json",
     )
     assert response.status_code == 200, response.content
-    contributions.settle(now=_later())
+    contributions.settle()
     clawback = ContributionEvent.objects.get(kind=ContributionKind.CLAWBACK)
     assert "Admin flagged" in clawback.reason
 
@@ -534,7 +558,6 @@ def test_scan_completion_splits_bonus_by_final_pages(enabled: Any) -> None:
     assert len(contributions.record_scan_completion(job)) == 2  # idempotent
     assert ContributionEvent.objects.count() == 2
 
-    contributions.settle(now=_later())
     points = dict(ContributionEvent.objects.values_list("user_id", "points"))
     # 5 + 0.05 * 4 pages = 5.20, split 3:1
     assert points[alice.pk] == Decimal("3.90")
@@ -556,19 +579,18 @@ def test_scan_points_are_capped_per_job(enabled: Any) -> None:
     )
     job = _finished_scan({alice: 4}, operator=alice)
     contributions.record_scan_completion(job)
-    contributions.settle(now=_later())
     assert ContributionEvent.objects.get().points == Decimal("25.00")
 
 
 @pytest.mark.django_db
-def test_scan_variant_invalidated_before_settlement_voids(enabled: Any) -> None:
+def test_scan_variant_invalidated_claws_back_awarded_points(enabled: Any) -> None:
     alice = _member("alice").user
     job = _finished_scan({alice: 2}, operator=alice)
     contributions.record_scan_completion(job)
     FileVariant.objects.update(processing_state=FileVariant.ProcessingState.FAILED)
-    contributions.settle(now=_later())
-    event = ContributionEvent.objects.get()
-    assert event.state == ContributionEvent.State.VOIDED
+    assert contributions.settle().clawed_back == 1
+    event = ContributionEvent.objects.get(kind=ContributionKind.CLAWBACK)
+    assert event.points == Decimal("-5.10")
     assert "no library variant" in event.reason
 
 
@@ -593,14 +615,25 @@ def _settled_points(user: User, points: str) -> None:
 def test_scorecard_shows_only_own_data(enabled: Any) -> None:
     alice = _member("alice")
     bob = _member("bob")
+    alice.user.email = "alice@library.example"
+    alice.user.save(update_fields=["email"])
     _settled_points(alice.user, "7")
     _settled_points(bob.user, "99")
 
-    payload = _client(alice).get("/me/contributions/").json()
+    client = _client(alice)
+    assert client.get("/me/contributions/")["Location"] == "/me/?view=html#contributions"
+    profile = client.get("/me/")
+    payload = profile.json()
+    assert "no-store" in profile["Cache-Control"]
+    assert (payload["username"], payload["email"]) == ("alice", "alice@library.example")
+    assert payload["member_since"]
     assert payload["all_time_points"] == "7.00"
     assert all(row["points"] != "99.00" for row in payload["recent"])
-    html = _client(alice).get("/me/contributions/?view=html").content.decode()
+    html = client.get("/me/?view=html").content.decode()
     assert "Only you can see this page" in html
+    assert '<a class="identity" href="/me/?view=html" aria-current="page">alice</a>' in html
+    assert "alice@library.example" in html
+    assert "Recognition admin" not in html
     assert "99.00" not in html
 
 
@@ -661,7 +694,7 @@ def test_opted_out_members_never_appear_on_leaderboard(enabled: Any) -> None:
     assert viewer.get("/contributions/leaderboard/").json()["rows"] == []
     assert "Reader A" not in viewer.get("/contributions/leaderboard/?view=html").content.decode()
     # Points stay on the private scorecard after leaving.
-    assert _client(alice).get("/me/contributions/").json()["all_time_points"] == "10.00"
+    assert _client(alice).get("/me/").json()["all_time_points"] == "10.00"
 
 
 @pytest.mark.django_db
@@ -678,7 +711,7 @@ def test_admin_exclusion_hides_member(enabled: Any) -> None:
     )
     assert response.status_code == 200
     assert admin.get("/contributions/leaderboard/").json()["rows"] == []
-    assert _client(alice).get("/me/contributions/").json()["all_time_points"] == "10.00"
+    assert _client(alice).get("/me/").json()["all_time_points"] == "10.00"
 
 
 @pytest.mark.django_db
@@ -744,15 +777,14 @@ def test_admin_adjust_and_void_require_reasons(enabled: Any) -> None:
 
     task = _scan_review(alice.user)
     _merge(_client(alice), task, Book.objects.create(title="Dune"))
-    pending = ContributionEvent.objects.get(state=ContributionEvent.State.PENDING)
+    award = ContributionEvent.objects.get(kind=ContributionKind.REVIEW_RESOLVED)
     voided = admin.post(
         "/contributions/admin/",
-        data=json.dumps({"action": "void", "event_id": str(pending.pk), "reason": "spam"}),
+        data=json.dumps({"action": "void", "event_id": str(award.pk), "reason": "spam"}),
         content_type="application/json",
     )
     assert voided.status_code == 200
-    pending.refresh_from_db()
-    assert pending.state == ContributionEvent.State.VOIDED
+    assert ContributionEvent.objects.get(reverses=award).points == Decimal("-3.00")
     assert contributions.scorecard(alice.user)["all_time_points"] == Decimal("5.00")
 
 
@@ -862,7 +894,7 @@ def test_settle_command_runs(enabled: Any) -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_scan_finalization_emits_pending_event_for_page_owner(
+def test_scan_finalization_awards_points_to_page_owner(
     enabled: Any,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -904,7 +936,5 @@ def test_scan_finalization_emits_pending_event_for_page_owner(
     event = ContributionEvent.objects.get()
     assert event.kind == ContributionKind.SCAN_COMPLETED
     assert event.user_id == operator.user_id
-    assert event.state == ContributionEvent.State.PENDING
-    contributions.settle(now=_later())
-    event.refresh_from_db()
+    assert event.state == ContributionEvent.State.SETTLED
     assert event.points == Decimal("5.05")  # 5 + 0.05 * 1 final page

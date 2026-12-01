@@ -2449,6 +2449,8 @@ def get_or_create_profile(
 
 
 class ContributionKind(models.TextChoices):
+    UPLOAD_ACCEPTED = "upload_accepted", "New upload"
+    UPLOAD_IDENTIFIED = "upload_identified", "Upload identified automatically"
     REVIEW_RESOLVED = "review_resolved", "Review resolved"
     REVIEW_UNIDENTIFIED = "review_unidentified", "Review marked unidentified"
     SCAN_COMPLETED = "scan_completed", "Scan finished into the library"
@@ -2459,10 +2461,8 @@ class ContributionKind(models.TextChoices):
 class ContributionEvent(models.Model):
     """Append-only ledger of contribution outcomes.
 
-    Emitters create PENDING rows next to the state transitions they describe; they do
-    not compute points. Only the settlement job (and the admin void action) moves a row
-    from PENDING to SETTLED or VOIDED and fills ``points``. A reversal found after
-    settlement never edits the row: it adds a negative CLAWBACK row that ``reverses`` it.
+    New outcomes record their points when awarded. The settlement job can still
+    process historical pending rows. Reversals append a negative clawback.
     """
 
     class State(models.TextChoices):
@@ -2534,6 +2534,11 @@ class ContributionEvent(models.Model):
             models.UniqueConstraint(
                 fields=["user", "kind", "outcome_key"],
                 name="uniq_contribution_event_outcome",
+            ),
+            models.UniqueConstraint(
+                fields=["kind", "outcome_key"],
+                condition=models.Q(kind__in=["upload_accepted", "upload_identified"]),
+                name="uniq_contribution_upload_bytes",
             ),
         ]
         indexes = [

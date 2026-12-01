@@ -318,6 +318,11 @@ urlpatterns = [
         name="review-identification-job-status",
     ),
     path(
+        "me/",
+        contributions_views.member_profile,
+        name="member-profile",
+    ),
+    path(
         "me/contributions/",
         contributions_views.my_contributions,
         name="my-contributions",

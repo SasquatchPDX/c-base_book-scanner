@@ -8,6 +8,7 @@
     </div>
     <span>{{ accepted }} accepted · {{ skipped }} left for review</span>
   </div>
+  {% if points_awarded %}<p class="status status-success" role="status">+{{ points_awarded }} points</p>{% endif %}
   <p class="muted">
     Minimum confidence {{ min_score|floatformat:2 }}; runner-ups within
     {{ ambiguity_margin|floatformat:2 }} of the top candidate count as ambiguous.

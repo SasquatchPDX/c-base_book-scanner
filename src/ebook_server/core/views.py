@@ -20,7 +20,7 @@ from django.conf import settings as django_settings
 from django.contrib.auth.decorators import login_required
 from django.core.files.base import File
 from django.db import transaction
-from django.db.models import Count, Prefetch, Q
+from django.db.models import Count, Prefetch, Q, Sum
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -46,6 +46,7 @@ from ebook_server.storage import (
 
 from . import (
     capture_layout,
+    contributions,
     intake,
     metadata_search,
     ocr,
@@ -62,8 +63,11 @@ from . import (
     scanner_rescans,
     scantailor,
 )
+from .contributions_views import points_label
 from .models import (
     Book,
+    ContributionEvent,
+    ContributionKind,
     ProcessingJob,
     ScanJob,
     ScanPage,
@@ -1585,6 +1589,13 @@ def scan_job_editor(request: HttpRequest, job_id: str) -> HttpResponseBase:
     job = ScanJob.objects.select_related("book").filter(pk=job_id).first()
     if job is None:
         return HttpResponseNotFound()
+    scan_points = None
+    if contributions.enabled() and job.state in scan_lifecycle.PROCESSING_STATES:
+        profile = _active_library_profile(request)
+        if profile is not None:
+            estimate = contributions.preview_scan_points(job, user_id=profile.user_id)
+            if estimate > 0:
+                scan_points = points_label(estimate)
     return render(
         request,
         "core/scan_editor.html",
@@ -1595,6 +1606,7 @@ def scan_job_editor(request: HttpRequest, job_id: str) -> HttpResponseBase:
             "can_declare_blank": job.state in scan_lifecycle.RESCAN_STATES,
             # Finish (#228): what happens to the book link, shown in the dialog.
             "finish_book_hint": _finish_book_hint(job, scanner_opf.display_metadata(job)),
+            "scan_points": scan_points,
             "latest_finalization": _latest_finalization_job(job),
             "run_all_blocked": scan_artifact_pruning.low_space_message(),
             "stage_navigation": [
@@ -3119,10 +3131,30 @@ def scan_finalization_job_status(
         return HttpResponseNotFound()
     payload = scan_pipeline.finalization_job_payload(job)
     if _wants_html(request):
+        points = None
+        if (
+            contributions.enabled()
+            and job.state == ProcessingJob.JobState.SUCCESS
+            and job.started_at
+            and job.finished_at
+            and payload.get("scan_job_id")
+        ):
+            points = ContributionEvent.objects.filter(
+                kind=ContributionKind.SCAN_COMPLETED,
+                state=ContributionEvent.State.SETTLED,
+                user_id=profile.user_id,
+                scan_job_id=payload["scan_job_id"],
+                occurred_at__range=(job.started_at, job.finished_at),
+            ).aggregate(total=Sum("points"))["total"]
         return render(
             request,
             "core/processing_job.html",
-            {"job": job, "payload": payload, "kind": "Scan finalization"},
+            {
+                "job": job,
+                "payload": payload,
+                "kind": "Scan finalization",
+                "points_awarded": points_label(points) if points and points > 0 else "",
+            },
         )
     return JsonResponse(payload)
 

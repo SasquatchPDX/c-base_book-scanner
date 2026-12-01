@@ -22,6 +22,13 @@ h1{font-size:clamp(1.9rem,4vw,3rem)}
 /* Header: ring-colour strip on top, active section underlined in its ring colour. */
 .site-header{background:#000;border-top:6px solid;border-image:linear-gradient(90deg,var(--ring-core) 0 14.28%,var(--ring-com) 0 28.56%,var(--ring-culture) 0 42.84%,var(--ring-creactive) 0 57.12%,var(--ring-cience) 0 71.4%,var(--ring-carbon) 0 85.68%,#222 0) 1;border-bottom:1px solid var(--line)}
 .site-header nav{gap:6px}
+.identity:hover,.identity[aria-current="page"]{text-decoration:underline}
+.landing-contribute{margin-top:24px;padding:16px}
+.landing-contribute h2{font-size:1.15rem;margin-bottom:12px}
+.landing-contribute ul,.season-leaders{padding-inline-start:20px;margin-block:0}
+.season-leaders li{padding-block:3px}
+.season-leaders strong{float:right;margin-inline-start:8px}
+.profile-points{flex-wrap:wrap}
 .site-header nav a{padding:22px 10px 19px;border-bottom:3px solid transparent;color:var(--ink)}
 .site-header nav a:hover{border-bottom-color:var(--muted)}
 .site-header nav a[aria-current]{border-bottom-color:var(--ring)}

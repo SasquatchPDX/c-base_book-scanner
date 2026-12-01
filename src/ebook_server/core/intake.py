@@ -52,6 +52,7 @@ from . import (
     provider_runtime,
     referenced_files,
     source_layout,
+    upload_contributions,
 )
 from .models import (
     Author,
@@ -3084,9 +3085,11 @@ def _complete_with_book(
     Atomic, so the FileVariant is rolled back if this worker lost the job meanwhile.
     """
     with transaction.atomic():
-        return _link_variant_and_complete(
+        variant = _link_variant_and_complete(
             job, book, destination=destination, storage_location=storage_location
         )
+        upload_contributions.record_upload(job, identified=True)
+        return variant
 
 
 def _link_variant_and_complete(
@@ -3279,17 +3282,19 @@ def _archive_awaiting_review(job: ImportJob) -> None:
     _finalize_source_cleanup(job, verified)
     if not verified:
         raise RuntimeError("archive verification failed")
-    job.state = ImportJob.State.LOW_CONFIDENCE
-    _save_job(
-        job,
-        update_fields=[
-            "state",
-            "storage_identifier",
-            "storage_location_id",
-            "updated_at",
-        ],
-        release=True,
-    )
+    with transaction.atomic():
+        job.state = ImportJob.State.LOW_CONFIDENCE
+        _save_job(
+            job,
+            update_fields=[
+                "state",
+                "storage_identifier",
+                "storage_location_id",
+                "updated_at",
+            ],
+            release=True,
+        )
+        upload_contributions.record_upload(job)
 
 
 def _settle_multipart_part(job: ImportJob) -> None:
@@ -3857,6 +3862,7 @@ def _process_claimed_import_job(job: ImportJob, *, resuming_quota_wait: bool = F
                             ],
                             release=True,
                         )
+                        upload_contributions.record_upload(job)
                         return
                     assessment = late_assessment
                     book = late.book

@@ -51,7 +51,7 @@
           {% endif %}
           <p class="review-notice" data-refinish-notice {% if not job.refinish_needed %}hidden{% endif %}>Re-finish needed</p>
           <div class="st-finish" data-finish-scan {% if not editable %}hidden{% endif %}>
-            <button type="button" class="secondary" data-finish-open>Finish…</button>
+            <button type="button" class="secondary" data-finish-open>Finish…{% if scan_points %} · ≈ +{{ scan_points }}{% endif %}</button>
           </div>
           {% if latest_finalization %}
             <p class="st-job-line"><a href="{% url 'scan-finalization-job-status' latest_finalization.job_id %}?view=html" data-finalization-link>Last finish: {{ latest_finalization.get_state_display|lower }}</a></p>
@@ -131,6 +131,7 @@
           <form data-finish-form>
             <h2 id="finish-dialog-title">Finish this scan?</h2>
             <p>{{ finish_book_hint }}</p>
+            {% if scan_points %}<p class="muted">Estimated award when the scan joins the library · +{{ scan_points }} points.</p>{% endif %}
             <p>Finish builds the cleaned book from every page's Output result (a blank page from its Margins result). Packaging and the optional OCR run in workers; the next page shows their progress.</p>
             <div class="editor-message editor-message-error" data-finish-blockers role="alert" hidden>
               <p>Finish is not possible yet:</p>

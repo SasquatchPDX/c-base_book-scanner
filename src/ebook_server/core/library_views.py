@@ -36,6 +36,7 @@ from . import (
     search,
 )
 from . import thumbnails as thumbnails_module
+from .contributions_views import landing_contributions
 from .models import (
     Author,
     Book,
@@ -71,6 +72,7 @@ def library_home(request: HttpRequest) -> HttpResponseBase:
     if _wants_html(request):
         started = time.perf_counter()
         context = _library_landing_context()
+        context.update(landing_contributions(profile))
         logger.info(
             "library_landing",
             duration_ms=round((time.perf_counter() - started) * 1000, 1),

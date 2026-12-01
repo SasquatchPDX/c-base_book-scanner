@@ -13,7 +13,14 @@ from rq import get_current_job
 
 from ebook_server.jobs import get_queue, metadata_queue_name, queue_is_async
 
-from . import identification, intake, metadata_search, provider_runtime, review_accept
+from . import (
+    contributions,
+    identification,
+    intake,
+    metadata_search,
+    provider_runtime,
+    review_accept,
+)
 from .models import MetadataSearch, ProcessingJob, ReviewTask, ScanJob, ScanJobOpf
 
 logger = structlog.get_logger(__name__)
@@ -618,6 +625,7 @@ def _auto_accept_isbn_match(
                 decision_notes=f"Accepted candidate {candidate.id}: ISBN {isbn} verified",
                 extra_payload={"resolution_source": "reviewer_isbn", "isbn": isbn},
             )
+            contributions.record_review_resolution(task)
             return candidate.id
     except Exception:  # the review stays open with the verified candidate shown
         logger.exception(
