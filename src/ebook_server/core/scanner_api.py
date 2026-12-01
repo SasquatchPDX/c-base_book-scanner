@@ -1,12 +1,12 @@
 """Scanner device API v1 (``/api/scanner/v1/``) for the libreflip scanner (``sans``).
 
-The canonical contract is libreflip/serif ``docs/sans-serif-interface.md``; "§" below
-refers to it. There is exactly one scanner (#125): every request authenticates with its
+The contract reference and v1.1 publication status are in ``docs/scanner-protocol.md``.
+There is exactly one scanner (#125): every request authenticates with its
 key as ``Authorization: Bearer <key>`` (§3), checked against the SHA-256 in
 ``BOOK_SCANNER_SCANNER_API_KEY_SHA256`` (:mod:`core.scanner_auth`). With that setting
-empty the API is disabled and answers ``503``. Sessions and cookies play no part: a
-browser session without a valid key gets ``401``, member-session middleware skips this
-namespace, and the views are CSRF-exempt because nothing here is cookie-authenticated.
+empty the API is disabled and answers ``403 scanner_api_disabled``. Sessions and cookies
+play no part: a browser session without a valid key gets ``401``, member-session middleware
+skips this namespace, and the views are CSRF-exempt because nothing here is cookie-authenticated.
 
 Errors always use the envelope ``{"error": {"code", "message", "details"}}`` (§6.1).
 Every request writes one log line (route, status, job ID); the key is never logged.
@@ -110,7 +110,7 @@ def _refusal(request: HttpRequest, allowed: tuple[str, ...]) -> JsonResponse | N
     """The response for a request that may not reach the view, else ``None``."""
     if not scanner_api_enabled():
         return error_response(
-            503, "scanner_api_disabled", "The scanner API is disabled on this server."
+            403, "scanner_api_disabled", "The scanner API is disabled on this server."
         )
     token = _bearer_token(request)
     if token is None:

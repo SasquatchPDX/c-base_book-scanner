@@ -2,13 +2,12 @@
 
 The server has two scanner-facing APIs:
 
-1. **Device API v1 (`/api/scanner/v1/`)** for the one libreflip scanner (`sans`). Its
-   contract is libreflip/serif `docs/sans-serif-interface.md`, merged in
-   [libreflip/serif#37](https://github.com/libreflip/serif/pull/37) and pinned here at
-   [`d120d15`](https://github.com/libreflip/serif/blob/d120d156d30bc422bdb535e469c5711704c689cb/docs/sans-serif-interface.md)
-   ("§" below refers to it). The overview below lists what this server implements and
-   where it deliberately differs; the detail is in "Scan job IDs and the scanner API"
-   and the sections after it.
+1. **Device API v1 (`/api/scanner/v1/`)** for the one libreflip scanner (`sans`).
+   Version 1.1 of the contract will be published in `libreflip/sans` as
+   `docs/server-interface.md`. [libreflip/sans#83](https://github.com/libreflip/sans/issues/83)
+   tracks the publication. Until v1.1 is published, section references below point to
+   the [v1 contract at `d120d15`](https://github.com/libreflip/serif/blob/d120d156d30bc422bdb535e469c5711704c689cb/docs/sans-serif-interface.md).
+   The overview documents the server's current behavior.
 2. **Session API (`/scan/...`)** for browsers, the portal and generic clients, from
    "Core resources" to "Security" below. It keeps working for web-created jobs.
 
@@ -21,7 +20,7 @@ changes nothing; a first write answers `201`. Requests that do not reach a view:
 
 | Status | Code | When |
 |---|---|---|
-| `503` | `scanner_api_disabled` | `BOOK_SCANNER_SCANNER_API_KEY_SHA256` is empty (the default). |
+| `403` | `scanner_api_disabled` | `BOOK_SCANNER_SCANNER_API_KEY_SHA256` is empty (the default). The scanner treats this as a configuration error. |
 | `401` | `authentication_required` / `invalid_api_key` | No Bearer key, or the wrong one (also for a member session). |
 | `405` | `method_not_allowed` | Wrong method; `details.allowed` and `Allow` list the right ones. |
 | `404` | `not_found` | A path outside the routes below, an unknown job, or a web-created job. |
@@ -32,7 +31,7 @@ The scanner key gets `403` on every route outside `/api/scanner/v1/`.
 
 | Endpoint | § | Section below |
 |---|---|---|
-| `GET ping` (`api_version`, `server_time`, `limits`; no `scanner_id`, there is one scanner) | 6.2 | "The scanner API key" in `docs/operations.md` |
+| `GET ping` (`api_version`, `server_time`, `limits`) | 6.2 | "The scanner API key" in `docs/operations.md` |
 | `PUT jobs/{job_id}`, `GET jobs/{job_id}` | 6.3, 6.4 | Scan job IDs and the scanner API |
 | `PUT jobs/{job_id}/pages/{sequence_number}` | 6.5 | Scan job IDs and the scanner API |
 | `PUT jobs/{job_id}/covers/{front\|back}` | 6.6 | Scan job IDs and the scanner API |
@@ -56,7 +55,7 @@ a replacement page. See "Raw scans" below.
 | D4, D5 Upload timing, local retention | Scanner behaviour. This server's part: `capture-complete` answers `200 verified` only when every listed item is held with that checksum and the event high-water marks agree, never from the job state alone, because a `200` lets the scanner delete its copy. |
 | D6 Raw scans | `captured` jobs are raw scans: listed under **Raw scans** in the portal, never in library browse, search or download, until a human finishes them. |
 | D7 Rescans | Replacements add a page version and keep the old one; todos are `ScanTodo` rows keyed by `sequence_number`; `rescan_flag`/`rescan_replace` lines are appended to `scan.jsonl`. Allowed in `captured` and after `complete`. |
-| D9 Authentication | **Differs:** the contract's per-device key is one key for the one scanner (#125). The server stores only its SHA-256 in `BOOK_SCANNER_SCANNER_API_KEY_SHA256`; `manage.py generate_scanner_key` creates it. There is no device registry. |
+| D9 Authentication | One scanner uses one key (#125), as specified for v1.1. The server stores its SHA-256 in `BOOK_SCANNER_SCANNER_API_KEY_SHA256`. `manage.py generate_scanner_key` creates the key. |
 | D10 Transport | TLS 1.3 only, LAN only, through `deploy/nginx/serif-lan-tls.conf`; the plain-HTTP listener refuses `/api/scanner/`. See `deploy/nginx/README.md` and `docs/operations.md`. |
 | D11 Portal | `/j/<job_id>` requires the normal login and redirects to the job's ScanTailor editor. `portal_url` is built from `BOOK_SCANNER_PUBLIC_BASE_URL`. |
 
@@ -258,8 +257,6 @@ successful page upload alone cannot authorize local deletion.
 
 ## Scan job IDs and the scanner API (`/api/scanner/v1/`)
 
-The libreflip scanner API is specified by the contract in
-[libreflip/serif#37](https://github.com/libreflip/serif/pull/37) (`docs/sans-serif-interface.md`).
 There is one scanner. It authenticates with the scanner API key (`Authorization: Bearer`,
 see `docs/operations.md`).
 
@@ -268,8 +265,10 @@ see `docs/operations.md`).
   scanner use the scanner's ID, which must match `^[0-9]{8}T[0-9]{6}Z(-[1-9][0-9]{0,3})?$`.
 - Every `/scan/jobs/{job_id}/...` route accepts both forms (path converter `scan_job_id`).
 - `PUT /api/scanner/v1/jobs/{job_id}` with `{"scan_started_at": "<ISO 8601>"}` registers
-  a job. The legacy `"capture_layout": "single_page"` is still accepted and ignored
-  (#195); any other layout is a 400, because every image must hold one page.
+  a job. Version 1.1 removes `capture_layout` from the registration contract. Every
+  image must hold one page. For older clients, the server still accepts and ignores
+  `"capture_layout": "single_page"` and its aliases `single-page` and `single`. It
+  also accepts an absent, empty, or null field.
   - `201`: created in state `open` with `source=scanner` (`operator` is empty).
   - `200`: the same `scan_started_at` is registered again; nothing changes.
   - `409 job_id_conflict`: the ID exists with another `scan_started_at`, or as a
@@ -278,7 +277,7 @@ see `docs/operations.md`).
   - `400 invalid_json` / `invalid_request`: the body is not a JSON object, or
     `scan_started_at` is not a valid ISO 8601 timestamp with a time zone (including
     well-formed but impossible dates such as `2026-02-30T00:00:00Z`), or
-    `capture_layout` is anything other than `single_page`.
+    `capture_layout` is a value outside the accepted legacy forms above.
 
   The response body is the job status (see `GET` below). `portal_url` is built from
   `BOOK_SCANNER_PUBLIC_BASE_URL` as `<base>j/<job_id>`.

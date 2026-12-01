@@ -166,12 +166,9 @@ enabled after its long-lived operational consequences are understood.
 ## libreflip scanner deployment
 
 The libreflip scanner (`sans`, a Raspberry Pi) uploads to the device API
-`/api/scanner/v1/`. The contract is libreflip/serif
-`docs/sans-serif-interface.md` (merged in
-[libreflip/serif#37](https://github.com/libreflip/serif/pull/37), pinned at
-[`d120d15`](https://github.com/libreflip/serif/blob/d120d156d30bc422bdb535e469c5711704c689cb/docs/sans-serif-interface.md));
-`docs/scanner-protocol.md` lists where this server differs from it. §3 sets the
-rules this section implements:
+`/api/scanner/v1/`. The contract reference, v1.1 publication status, and server
+behavior are in [Scanner protocol](scanner-protocol.md). This deployment
+follows the contract's topology and security rules (§3).
 
 - serif is reachable only inside the LAN; the VM has no public address or port
   forwarding;
@@ -196,13 +193,14 @@ The scanner authenticates to `/api/scanner/v1/` with `Authorization: Bearer
 namespace (it answers `401`), and the key authorises nothing outside it (it
 gets `403` on every other route). The API is off until a key hash is
 configured: with `BOOK_SCANNER_SCANNER_API_KEY_SHA256` empty (the default),
-every `/api/scanner/v1/` request answers `503`, and production does not
-require `BOOK_SCANNER_PUBLIC_BASE_URL`. With a key hash configured, production
-startup requires `BOOK_SCANNER_PUBLIC_BASE_URL` to be the server's `https://`
-base URL (it builds the portal links handed to the scanner).
+every `/api/scanner/v1/` request answers `403 scanner_api_disabled`. The scanner
+reports a configuration error and stops retrying. When a key hash is configured,
+production requires `BOOK_SCANNER_PUBLIC_BASE_URL` to be the server's `https://`
+base URL for building portal links.
 
 `BOOK_SCANNER_SCANNER_MAX_IMAGE_BYTES` and `BOOK_SCANNER_SCANNER_MAX_OPF_BYTES`
-are the upload limits reported by `GET /api/scanner/v1/ping`. Every API request
+are the upload limits reported by `GET /api/scanner/v1/ping`. The response also
+includes the API version and server time. Every API request
 writes one log line (`scanner_api_request`: route, status, job ID); the key is
 never logged.
 
