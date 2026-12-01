@@ -32,7 +32,7 @@ from django.utils import timezone
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from . import contributions
+from . import contribution_verification, contributions
 from .models import AppUserProfile, ContributionEvent, ContributionKind, ReviewTask
 from .view_helpers import (
     _active_library_profile,
@@ -470,6 +470,12 @@ def _apply_admin_action(action: str, payload: dict[str, Any], actor: Any) -> str
     if action == "settle":
         report = contributions.settle()
         return f"clawed back {report.clawed_back}, pruned {report.pruned}"
+    if action in {"verify", "verify_fix"}:
+        verification = contribution_verification.verify(fix=action == "verify_fix")
+        return (
+            f"verification found {len(verification.differences)} difference(s), "
+            f"fixed {verification.fixed_count}"
+        )
     raise contributions.ContributionAdminError("unknown action")
 
 
@@ -517,6 +523,7 @@ def contributions_admin(request: HttpRequest) -> HttpResponseBase:
             },
         )
     recent = ContributionEvent.objects.select_related("user").order_by("-created_at")[:100]
+    verification = contribution_verification.latest()
     return render(
         request,
         "core/contributions_admin.html",
@@ -529,6 +536,10 @@ def contributions_admin(request: HttpRequest) -> HttpResponseBase:
             ],
             "recent": recent,
             "spot_checks": _review_spot_checks(),
+            "verification": verification,
+            "verification_rows": (
+                contribution_verification.category_rows(verification) if verification else []
+            ),
         },
         status=400 if error else 200,
     )

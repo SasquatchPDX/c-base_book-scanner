@@ -144,11 +144,12 @@ worker count, for example with `/usr/bin/time -v uv run python scripts/measure_d
   curl, in different fonts and languages, including mixed content. Compare uncorrected,
   auto and manual results, and inspect pictures, margins and page edges.
 - Memory under the deployment worker limits, on the test VM.
-- **The automatic mode is already the default** (`dewarp_mode` defaults to `auto`).
-  #171 and #195 ask for the results to be inspected before that happens. The owner should
-  confirm that default or switch it to `off` until step 6b and the real-page review are
-  done.
-- **Perspective option.** #171 asked to keep the existing perspective model. Step 6a
-  (`9b9b993`) removed the `dewarp_model=perspective` choice from the stage, which now
-  runs only off/auto/manual, as upstream does. The `perspective` transform op is still
-  available in `scan_transform`. Whether to bring the option back is an owner decision.
+
+## Owner decisions (2026-12-02)
+
+- **Automatic mode stays the default** (`dewarp_mode=auto`). Every failure falls back to
+  the unchanged page with a `dewarp_warning`, and the real-page review above happens on
+  site. Members switch a page or job to `off` or `manual` where auto is wrong.
+- **No perspective mode.** The Dewarping stage keeps upstream's off/auto/manual. Step 6a
+  (`9b9b993`) removed `dewarp_model=perspective` from the stage. The `perspective`
+  transform op stays available in `scan_transform`, but no stage offers it.

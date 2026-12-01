@@ -7,14 +7,15 @@ from typing import Any
 
 from django.core.management.base import BaseCommand
 
-from ebook_server.core import contributions
+from ebook_server.core import contribution_verification, contributions
 from ebook_server.jobs import get_queue
 
 
 class Command(BaseCommand):
     help = (
-        "Reconcile legacy contribution events, claw back reversed outcomes, and "
-        "fold expired detail into monthly totals. Run daily (see deploy/systemd)."
+        "Reconcile legacy contribution events, claw back reversed outcomes, fold "
+        "expired detail into monthly totals, then verify the ledger against its "
+        "sources (report only). Run daily (see deploy/systemd)."
     )
 
     def add_arguments(self, parser: argparse.ArgumentParser) -> None:
@@ -41,4 +42,9 @@ class Command(BaseCommand):
                 f"settled {report.settled}, voided {report.voided}, clawed back "
                 f"{report.clawed_back}, pruned {report.pruned}, errors {len(report.errors)}",
             ),
+        )
+        verification = contribution_verification.verify()
+        self.stdout.write(
+            f"verification: {len(verification.differences)} difference(s) "
+            "(details: manage.py verify_contributions)"
         )
