@@ -161,17 +161,20 @@ def test_old_key_is_401_after_the_setting_changes(scanner_key: str, settings: An
     assert Client().get(PING, headers=_bearer(new_key)).status_code == 200
 
 
-def test_empty_setting_answers_503_for_every_request(settings: Any) -> None:
+def test_empty_setting_answers_403_for_every_request(settings: Any) -> None:
     settings.BOOK_SCANNER_SCANNER_API_KEY_SHA256 = ""
     key = generate_key()
-    _assert_error(Client().get(PING, headers=_bearer(key)), 503, "scanner_api_disabled")
-    _assert_error(Client().get(PING), 503, "scanner_api_disabled")
+    response = Client().get(PING, headers=_bearer(key))
+    _assert_error(response, 403, "scanner_api_disabled")
+    assert response["Cache-Control"] == "no-store"
+    assert "WWW-Authenticate" not in response
+    _assert_error(Client().get(PING), 403, "scanner_api_disabled")
     _assert_error(
         Client().put("/api/scanner/v1/jobs/20261117T143201Z", headers=_bearer(key)),
-        503,
+        403,
         "scanner_api_disabled",
     )
-    _assert_error(Client().get("/api/scanner/v1/nope"), 503, "scanner_api_disabled")
+    _assert_error(Client().get("/api/scanner/v1/nope"), 403, "scanner_api_disabled")
 
 
 @pytest.mark.django_db
@@ -217,12 +220,12 @@ def test_valid_key_with_a_disabled_members_session_gets_the_scanner_api_response
 
 
 @pytest.mark.django_db
-def test_disabled_members_session_still_gets_json_503_when_the_api_is_off(
+def test_disabled_members_session_still_gets_json_403_when_the_api_is_off(
     settings: Any,
 ) -> None:
     settings.BOOK_SCANNER_SCANNER_API_KEY_SHA256 = ""
     client = _member_client("banned", disabled=True)
-    _assert_error(client.get(PING), 503, "scanner_api_disabled")
+    _assert_error(client.get(PING), 403, "scanner_api_disabled")
 
 
 @pytest.mark.django_db
