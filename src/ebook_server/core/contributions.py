@@ -36,7 +36,7 @@ logger = structlog.get_logger(__name__)
 
 REVIEW_KINDS = frozenset({ContributionKind.REVIEW_RESOLVED, ContributionKind.REVIEW_UNIDENTIFIED})
 UPLOAD_KINDS = frozenset({ContributionKind.UPLOAD_ACCEPTED, ContributionKind.UPLOAD_IDENTIFIED})
-DAILY_CAP_KINDS = REVIEW_KINDS | UPLOAD_KINDS
+DAILY_CAP_KINDS = REVIEW_KINDS | UPLOAD_KINDS | {ContributionKind.METADATA_CORRECTION}
 OUTCOME_KINDS = DAILY_CAP_KINDS | {ContributionKind.SCAN_COMPLETED}
 # Decisions that identify a book; MARK_UNIDENTIFIED is scored separately and the
 # search/edit decisions are not outcomes at all.
@@ -89,6 +89,7 @@ DEFAULT_WEIGHTS: dict[str, WeightSpec] = {
     ContributionKind.REVIEW_RESOLVED: WeightSpec(Decimal("3")),
     ContributionKind.REVIEW_UNIDENTIFIED: WeightSpec(Decimal("1")),
     ContributionKind.UPLOAD_ACCEPTED: WeightSpec(Decimal("2")),
+    ContributionKind.METADATA_CORRECTION: WeightSpec(Decimal("4")),
     ContributionKind.SCAN_COMPLETED: WeightSpec(
         Decimal("5"),
         per_unit_points=Decimal("0.05"),
@@ -407,6 +408,10 @@ def outcome_holds(event: ContributionEvent) -> tuple[bool, str]:
         from . import upload_contributions
 
         return upload_contributions.outcome_holds(event)
+    if event.kind == ContributionKind.METADATA_CORRECTION:
+        from . import metadata_contributions
+
+        return metadata_contributions.outcome_holds(event)
     return True, ""
 
 
@@ -1052,6 +1057,9 @@ def export_user_data(user: User) -> dict[str, Any]:
         "corrections_reported": [
             {
                 "review_task_id": row.review_task_id,
+                "contribution_event_id": (
+                    str(row.contribution_event_id) if row.contribution_event_id else None
+                ),
                 "source": row.source,
                 "created_at": row.created_at.isoformat(),
             }

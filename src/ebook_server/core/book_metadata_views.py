@@ -7,14 +7,16 @@ from typing import Any
 from django import forms
 from django.core.paginator import Paginator
 from django.db import transaction
+from django.db.models import Max
 from django.http import HttpRequest
 from django.http.response import HttpResponseBase
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
 
-from . import genres, metadata_search, scanner_opf
+from . import genres, metadata_contributions, metadata_search, scanner_opf
+from .contributions_views import action_estimate
 from .languages import normalize_language
-from .models import Book, BookGenre, BookMetadataProvenance, Genre
+from .models import Book, BookGenre, BookMetadataProvenance, ContributionKind, Genre
 from .view_helpers import active_member_required
 
 EDITABLE_FIELDS = (*scanner_opf.FIELDS, "genres")
@@ -97,6 +99,19 @@ def _isbn_conflicts(book: Book, before: list[str], after: list[str]) -> bool:
 def _apply_changes(
     book: Book, values: dict[str, Any], *, user: Any, details: dict[str, Any]
 ) -> None:
+    """Write the changed fields with provenance, then settle contribution points."""
+    last_change = book.metadata_provenance.aggregate(last=Max("pk"))["last"] or 0
+    _write_changes(book, values, user=user, details=details)
+    changes = book.metadata_provenance.filter(
+        pk__gt=last_change, action=BookMetadataProvenance.Action.SET
+    ).order_by("pk")
+    metadata_contributions.claw_back_reverted(book, actor=user)
+    metadata_contributions.record_correction(book, changes, user=user)
+
+
+def _write_changes(
+    book: Book, values: dict[str, Any], *, user: Any, details: dict[str, Any]
+) -> None:
     before = scanner_opf.snapshot_book(book)
     for field, value in values.items():
         if field == "genres":
@@ -164,9 +179,15 @@ def book_metadata_edit(request: HttpRequest, book_id: int) -> HttpResponseBase:
                     details={"via": "library"},
                 )
                 return redirect("library-book-detail", book_id=book.pk)
-    return render(
-        request, "core/book_metadata_edit.html", {"book": book, "form": form}, status=status
-    )
+    user_id = request.user.pk  # set: active_member_required
+    context = {
+        "book": book,
+        "form": form,
+        "correction_points": (
+            action_estimate(ContributionKind.METADATA_CORRECTION, user_id) if user_id else None
+        ),
+    }
+    return render(request, "core/book_metadata_edit.html", context, status=status)
 
 
 def _render_history(

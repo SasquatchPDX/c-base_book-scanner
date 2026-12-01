@@ -17,7 +17,7 @@
         {{ field.errors }}
       </div>
     {% endfor %}
-    <button type="submit">Save metadata</button>
+    <button type="submit">Save metadata{% if correction_points is not None %} · +{{ correction_points }}{% endif %}</button>
   </form>
 </div>
 {% endblock %}

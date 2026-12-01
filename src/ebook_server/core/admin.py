@@ -682,7 +682,7 @@ class ContributionWeightAdmin(_ReadOnlyLedgerAdmin):
 
 @admin.register(ReviewDecisionCorrection)
 class ReviewDecisionCorrectionAdmin(_ReadOnlyLedgerAdmin):
-    list_display = ("review_task", "source", "found_by", "created_at")
+    list_display = ("review_task", "contribution_event", "source", "found_by", "created_at")
     list_filter = ("source",)
 
 

@@ -1,6 +1,6 @@
 # Contribution recognition
 
-Issues #27 and #242. The original design is in
+Issues #27, #242 and #251. The original design is in
 [design/27-contribution-recognition.md](design/27-contribution-recognition.md).
 
 The feature is off by default. Set `BOOK_SCANNER_CONTRIBUTIONS_ENABLED=true`
@@ -21,8 +21,18 @@ Points appear as soon as the corresponding outcome is recorded.
 | Review resolved (accept candidate, manual entry, merge with existing book) | 3 | A member resolves a review in the web UI |
 | Review marked unidentified | 1 | Same |
 | New upload | 2 | Validated original is archived for review or linked to the library |
+| Metadata correction of a library book | 4 | A member saves an edit (or a history revert) that changes at least one field |
 | Automatic identification during upload | 3 additional | Intake identifies the new upload and links it without human review |
 | Scan finished into the library | 5 + 0.05 per page of the *final* page set, at most 25 per job | Scan finalization completes and produces the cleaned library variant |
+
+**Metadata corrections.** One saved edit of one book earns one award, however
+many fields it changes. Genres count like any other field. Changes in whitespace
+or letter case only, and unchanged saves, earn nothing. Further saves of the same
+book by the same member within
+`BOOK_SCANNER_CONTRIBUTIONS_METADATA_EDIT_WINDOW_MINUTES` (default 10) join the
+first award, so a correction made in several steps is paid once. Reverting
+another member's change through the history is a correction too; undoing or
+restoring your own change earns nothing.
 
 The scan bonus is split between members by their share of the final, active
 pages (`ScanPageVersion.uploader`; pages without one count for the operator).
@@ -31,14 +41,14 @@ Upload points recognize a new book or a new format of an existing book. An exact
 SHA-256 duplicate earns no upload points. If a reviewed upload resolves to a
 format the book already had, maintenance reverses the provisional upload award.
 Reviews of a member's own uploads and scans use
-the standard review weight. Claims, time spent, conversions, and downloads earn
-no points.
+the standard review weight. Claims, time spent, conversion requests, new
+format variants from conversions, and downloads earn no points.
 
 **Daily soft cap.** Once a member has `BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP`
-(default 50) points from reviews and uploads on the same day, further awards
-in those categories count at half weight. Batch review decisions use the same
-weight and cap as individual decisions. Scans have a separate per-job cap.
-Button estimates use current weights and can change before a background job
+(default 50) points from reviews, uploads and metadata corrections on the same
+day, further awards in those categories count at half weight. Batch review
+decisions use the same weight and cap as individual decisions. Scans have a
+separate per-job cap. Button estimates use current weights and can change before a background job
 finishes.
 
 ## The ledger and maintenance
@@ -71,6 +81,11 @@ resolved review is caught, whichever code path (or Django admin edit) made it:
 - for scans: the job is no longer complete, its book changed or was deleted, or
   the cleaned variant was invalidated (for example by a rescan).
 - for uploads: the verified original is removed or the import is invalidated.
+- for metadata corrections: one of the award's changes is reverted through the
+  book's history (at any time), or the field is set back to its old value by
+  anyone, including a review decision, within
+  `BOOK_SCANNER_CONTRIBUTIONS_METADATA_REVERT_DAYS` (default 30); or the book is
+  deleted.
 
 In addition, `ReviewDecisionCorrection` rows record *why* a decision stopped
 standing where the code already reverses one:
@@ -81,6 +96,7 @@ standing where the code already reverses one:
 | `re_resolved` | Accept / manual entry / merge / mark unidentified on an already resolved review |
 | `book_deleted` | `book_deletion.delete_book_safely` (for each review that chose the book) |
 | `admin` | "Flag a review decision as wrong" on the admin page |
+| `metadata_reverted` | A metadata save that reverts or restores a rewarded change; the row names the correction event instead of a review, and the clawback is recorded at once |
 
 ## Pages
 
@@ -144,14 +160,13 @@ when the leaderboard is enabled.
 | `BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP` | `50` | Digital contribution points per day before half weight (0 disables) |
 | `BOOK_SCANNER_CONTRIBUTIONS_RETENTION_MONTHS` | `24` | Detail retention (0 keeps everything) |
 | `BOOK_SCANNER_CONTRIBUTIONS_SEASON` | `month` | Leaderboard season: `month` or `quarter` |
+| `BOOK_SCANNER_CONTRIBUTIONS_METADATA_EDIT_WINDOW_MINUTES` | `10` | Saves of one book by one member within this window count as one correction |
+| `BOOK_SCANNER_CONTRIBUTIONS_METADATA_REVERT_DAYS` | `30` | Restoring a field's old value within this period claws back the correction (a history revert always does) |
 
 ## Not tracked yet
 
 These parts of the design need prerequisites that do not exist in the codebase:
 
-- **Recognition for metadata corrections on existing books.** Members can edit
-  and revert book metadata. The book's history records each change and its
-  author. Contribution points for these edits are a separate feature.
 - **Book merges.** There is no merge-two-Books operation; the
   `book_merged` correction source is reserved for it. (Deleting a Book is
   handled.)
