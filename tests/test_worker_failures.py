@@ -270,8 +270,9 @@ def test_owner_admin_filter_and_recovery_ui_permissions() -> None:
     # Metadata mutations are not a substitute for the recovery workflow.
     assert client.post(f"/reviews/{task.pk}/unidentified/").status_code == 403
     client.force_login(other.user)
-    assert not client.get("/reviews/?task_type=worker_failure").json()["items"]
-    assert client.get(f"/reviews/{task.pk}/").status_code == 403
+    assert client.get("/reviews/?task_type=worker_failure").json()["count"] == 1
+    assert client.get(f"/reviews/{task.pk}/").json()["can_recover"] is False
+    assert b"Retry job" not in client.get(f"/reviews/{task.pk}/?view=html").content
     action = f"/reviews/{task.pk}/worker-recovery/"
     assert client.post(action, {"action": "acknowledge"}).status_code == 403
     client.force_login(admin.user)

@@ -6,6 +6,12 @@ Issues #27 and #242. The original design is in
 The feature is off by default. Set `BOOK_SCANNER_CONTRIBUTIONS_ENABLED=true`
 to record points and show contribution data on member profiles.
 
+All active members can work on metadata reviews from any member, registered
+source, or scan. A review records the member who made the decision. The
+scorecard counts the shared open metadata reviews, and worker-failure
+recovery remains available to the requester and administrators.
+See the [library permissions](permissions.md).
+
 ## What earns points
 
 Points appear as soon as the corresponding outcome is recorded.
@@ -143,9 +149,9 @@ when the leaderboard is enabled.
 
 These parts of the design need prerequisites that do not exist in the codebase:
 
-- **Metadata corrections on existing Books.** There is no Book edit workflow or
-  edit history (only Django admin edits), so cleanup edits cannot be attributed
-  or checked for reverts. Needs the `BookEdit` workflow (design phase 3).
+- **Recognition for metadata corrections on existing books.** Members can edit
+  and revert book metadata. The book's history records each change and its
+  author. Contribution points for these edits are a separate feature.
 - **Book merges.** There is no merge-two-Books operation; the
   `book_merged` correction source is reserved for it. (Deleting a Book is
   handled.)

@@ -1,5 +1,11 @@
 # ScanTailor-Web
 
+The scanner controls physical capture and abort. Any active member can
+process pages, request rescans, and finish a cleaned book. Application admins
+can delete a scan from its editor after confirming the job and page count.
+Deletion removes the scan pages and ScanTailor files. The linked library book
+and its published variants stay available. See the [library permissions](permissions.md).
+
 ScanTailor-Web is a multi-user subsystem within the Django modular monolith. Its
 database state is authoritative; web clients do not coordinate directly with
 workers or with one another. Originals and prior scan-page versions are retained,

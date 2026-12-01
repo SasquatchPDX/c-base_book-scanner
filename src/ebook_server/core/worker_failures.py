@@ -180,7 +180,8 @@ def permitted(task: ReviewTask, user: Any) -> bool:
         and not profile.is_disabled
         and task.processing_job_id is not None
         and task.task_type == ReviewTask.TaskType.WORKER_FAILURE
-        and task.can_be_resolved_by(user)
+        and user.is_active
+        and (profile.is_admin() or user.pk == task.uploader_id)
     )
 
 

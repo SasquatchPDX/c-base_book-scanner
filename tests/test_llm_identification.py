@@ -704,10 +704,10 @@ def test_reviewer_button_queues_llm_job_with_review_permissions(
         task = ReviewTask.objects.get(import_job=job)
 
         stranger = Client()
-        stranger.force_login(get_or_create_profile("llm-button-stranger").user)
-        assert stranger.post(f"/reviews/{task.id}/ask-llm/").status_code == 403
+        reviewer = get_or_create_profile("llm-button-stranger")
+        stranger.force_login(reviewer.user)
 
-        response = uploader.post(f"/reviews/{task.id}/ask-llm/")
+        response = stranger.post(f"/reviews/{task.id}/ask-llm/")
         assert response.status_code == 202
         llm_job = response.json()["llm_job"]
         assert llm_job["state"] == ProcessingJob.JobState.SUCCESS
@@ -717,10 +717,10 @@ def test_reviewer_button_queues_llm_job_with_review_permissions(
         status = uploader.get(f"/llm-identifications/{llm_job['job_id']}/")
         assert status.status_code == 200
         assert status.json()["review_task_id"] == task.id
-        assert stranger.get(f"/llm-identifications/{llm_job['job_id']}/").status_code == 403
+        assert stranger.get(f"/llm-identifications/{llm_job['job_id']}/").status_code == 200
 
     suggestion = LLMSuggestion.objects.get(import_job=job)
-    assert suggestion.requested_by_id == job.uploader_id
+    assert suggestion.requested_by_id == reviewer.user_id
     task.refresh_from_db()
     assert task.state == ReviewTask.State.OPEN
     assert Book.objects.count() == 0

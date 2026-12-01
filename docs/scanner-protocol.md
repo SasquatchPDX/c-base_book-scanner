@@ -115,9 +115,11 @@ Limits (§6.12) come from `BOOK_SCANNER_SCANNER_MAX_IMAGE_BYTES` (50 MiB) and
 - `PUT /scan/pages/{page_id}/` replaces a page. The body MUST be `multipart/form-data` with
   the same `file` / `checksum_sha256` / `capture_timestamp` / `scanner_metadata` fields.
   Replacing with an already-stored checksum re-activates that version (200).
-- `POST .../pause/`, `.../resume/` and `.../cancel/` are idempotent (200 with the current
-  state when already there) and return 400 if the job is in a state that cannot move
-  (e.g. `finalizing`).
+- The scanner controls the capture lifecycle, including abort through the
+  scanner API. The web session API can finish a cleaned book for publication.
+  An application admin can confirm deletion at `/scan/jobs/{job_id}/delete/`
+  to remove the scan and its working files while retaining the linked library
+  book and published variants.
 - `GET /scan/pages/{page_id}/image/` serves a downscaled (max 1600 px) JPEG of the active
   version with `ETag`/`Cache-Control`; originals are never streamed to browsers.
 

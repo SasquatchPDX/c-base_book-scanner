@@ -10,12 +10,11 @@ from django.http import HttpRequest
 
 from ebook_server.jobs import enqueue
 
-from . import bulk_identification, genres, scanner_opf
+from . import bulk_identification, scanner_opf
 from .models import (
     AppUserProfile,
     Author,
     Book,
-    BookGenre,
     Category,
     ContributionEvent,
     ContributionMonthlyTotal,
@@ -52,22 +51,11 @@ class AppUserProfileAdmin(admin.ModelAdmin[AppUserProfile]):
     list_filter = ("role", "is_disabled")
 
 
-class BookGenreInline(admin.TabularInline):  # type: ignore[type-arg]
-    """Genres with provenance; rows added here are recorded as admin-set."""
-
-    model = BookGenre
-    extra = 0
-    fields = ("genre", "source", "source_tag", "created_at")
-    readonly_fields = ("source_tag", "created_at")
-    autocomplete_fields = ("genre",)
-
-
 @admin.register(Book)
 class BookAdmin(admin.ModelAdmin[Book]):
     list_display = ("title", "publisher", "publication_year", "publication_date")
     search_fields = ("title", "subtitle", "publisher")
     filter_horizontal = ("authors", "categories")
-    inlines = (BookGenreInline,)
     # archive_folder is assigned by core.archive_layout; editing it by hand would orphan
     # the book's folder.
     readonly_fields = ("genres_curated_at", "genres_curated_by", "archive_folder")
@@ -92,13 +80,6 @@ class BookAdmin(admin.ModelAdmin[Book]):
             # Hand edits are reviewer provenance: a later scanner OPF never overwrites
             # them (#130).
             scanner_opf.record_reviewer_edits(form.instance, before, user=request.user)
-
-    def save_formset(self, request: HttpRequest, form: Any, formset: Any, change: bool) -> None:
-        super().save_formset(request, form, formset, change)
-        # Any admin edit of the genre links, removing the last one included, is a human
-        # decision that automatic assignment and backfills must not override.
-        if formset.model is BookGenre and formset.has_changed():
-            genres.mark_curated(form.instance, user=request.user)
 
 
 @admin.register(Author)

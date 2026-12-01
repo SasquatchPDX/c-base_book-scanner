@@ -6,7 +6,6 @@ from pathlib import Path
 
 import structlog
 from django.conf import settings as django_settings
-from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.http import (
     HttpRequest,
@@ -39,13 +38,14 @@ from .view_helpers import (
     _coerce_uuid,
     _limited_response,
     _wants_html,
+    active_member_required,
 )
 
 logger = structlog.get_logger(__name__)
 
 
 @require_http_methods(["GET", "POST"])
-@login_required
+@active_member_required
 def upload_file(request: HttpRequest) -> HttpResponseBase:
     profile = _active_library_profile(request)
     if profile is None:
@@ -141,14 +141,14 @@ def upload_file(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def intake_progress_view(request: HttpRequest) -> HttpResponseBase:
-    """Admin page: how much is still left to import, per source, uploads and scanner.
+    """How much is still left to import, per source, uploads and scanner.
 
     Database aggregates only (``core.intake_progress``); nothing is scanned or hashed.
     """
     profile = _active_library_profile(request)
-    if profile is None or not profile.is_admin():
+    if profile is None:
         return HttpResponseForbidden()
     progress = intake_progress.intake_progress()
     if _wants_html(request):
@@ -157,7 +157,7 @@ def intake_progress_view(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def import_status(
     request: HttpRequest,
     job_id: str,

@@ -371,6 +371,8 @@ def book_value(book: Book, field_name: str) -> Any:
         return [author.full_name for author in book.authors.order_by("id")]
     if field_name == "isbn":
         return _isbn_values(book)
+    if field_name == "genres":
+        return list(book.genres.order_by("pk").values_list("pk", flat=True))
     return getattr(book, field_name) or ""
 
 
@@ -511,7 +513,7 @@ def set_field(
         field_name=field_name,
         source=source,
         action=BookMetadataProvenance.Action.SET,
-        value=value,
+        value=book_value(book, field_name) if field_name == "authors" else value,
         previous_value=previous,
         details=details,
         job=job,
@@ -520,13 +522,20 @@ def set_field(
     )
 
 
-def record_reviewer_edits(book: Book, before: dict[str, Any], *, user: Any) -> list[str]:
-    """Record every tracked field a person changed by hand (the admin form).
+def record_reviewer_edits(
+    book: Book,
+    before: dict[str, Any],
+    *,
+    user: Any,
+    field_names: Iterable[str] = FIELDS,
+    details: dict[str, Any] | None = None,
+) -> list[str]:
+    """Record tracked fields a reviewer changed through an editing form.
 
     Such a field is never overwritten by a later scanner OPF.
     """
     changed = []
-    for field_name in FIELDS:
+    for field_name in field_names:
         after = book_value(book, field_name)
         if after == before.get(field_name):
             continue
@@ -537,7 +546,7 @@ def record_reviewer_edits(book: Book, before: dict[str, Any], *, user: Any) -> l
             action=BookMetadataProvenance.Action.SET,
             value=after,
             previous_value=before.get(field_name),
-            details={"via": "admin"},
+            details=details if details is not None else {"via": "admin"},
             user=user,
         )
         changed.append(field_name)

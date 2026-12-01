@@ -1240,7 +1240,7 @@ uv run python manage.py ingest_sources --status
 uv run python manage.py ingest_sources --source-id 1 --status --json
 ```
 
-Admins see the same numbers in the web app at **Intake** (`/library/intake/`,
+Members see the same numbers in the web app at **Intake** (`/library/intake/`,
 JSON without `?view=html`): one row per source with a completion bar, plus web
 uploads and scan jobs still in progress. The page reads database counts only (no
 filesystem walk, no hashing) and refreshes every 30 seconds. Files a source has
@@ -1549,9 +1549,9 @@ the last available page if the original page has emptied.
 Selecting tasks and choosing **Accept top candidate for selected** posts to
 `POST /reviews/batch-accept/` (`task_ids` as repeated form fields or a JSON list;
 an optional `min_score` may only raise the threshold). Each task is checked
-individually with the same permission rule as single-task actions (admins: all
-tasks; members: their own uploads and scan jobs) and is resolved through the same
-code path as accepting a candidate on the detail page. A task is accepted only if:
+individually and is resolved through the same code path as accepting a candidate
+on the detail page. Any active member can take on a metadata review. Failed
+worker jobs use their separate recovery workflow. A task is accepted only if:
 
 - its top candidate scores at least `BOOK_SCANNER_REVIEW_BATCH_MIN_SCORE`
   (default 0.75), and

@@ -374,14 +374,14 @@ def test_isbn_lookup_works_for_scan_reviews(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_isbn_lookup_is_limited_to_owner_or_admin_and_has_csrf_form(
+def test_isbn_lookup_is_open_to_members_and_has_csrf_form(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, task, _import_job = _import_review(monkeypatch, tmp_path, "isbn-perm-owner")
     other = Client()
     other.force_login(get_or_create_profile("isbn-perm-other").user)
-    assert other.post(f"/reviews/{task.id}/isbn-lookup/", {"isbn": DUNE_13}).status_code == 403
+    assert other.post(f"/reviews/{task.id}/isbn-lookup/", {"isbn": DUNE_13}).status_code == 202
 
     html = client.get(f"/reviews/{task.id}/", headers=HTML).content.decode()
     form_start = html.index(f'action="/reviews/{task.id}/isbn-lookup/"')

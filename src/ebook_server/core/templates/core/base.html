@@ -21,7 +21,8 @@
         <a href="{% url 'review-queue' %}?view=html" data-ring="creactive"{% if "review-" in section %} aria-current="page"{% endif %}>Reviews</a>
         <a href="{% url 'scan-jobs' %}?view=html" data-ring="cience"{% if "scan-job" in section %} aria-current="page"{% endif %}>Scanning</a>
         <a href="{% url 'scan-raw-scans' %}?view=html" data-ring="cience"{% if "scan-raw" in section %} aria-current="page"{% endif %}>Raw scans</a>
-        {% if request.user.is_staff %}<a href="{% url 'intake-progress' %}?view=html" data-ring="com"{% if "intake-" in section %} aria-current="page"{% endif %}>Intake</a><a href="/admin/" data-ring="core">Admin</a>{% endif %}
+        {% if request.user.is_authenticated %}<a href="{% url 'intake-progress' %}?view=html" data-ring="com"{% if "intake-" in section %} aria-current="page"{% endif %}>Intake</a>{% endif %}
+        {% if request.user.is_staff %}<a href="/admin/" data-ring="core">Admin</a>{% endif %}
       </nav>
     {% if request.user.is_authenticated %}<a class="identity" href="{% url 'member-profile' %}?view=html"{% if section == "member-profile" %} aria-current="page"{% endif %}>{{ request.user.username }}</a>{% endif %}
       {% endwith %}

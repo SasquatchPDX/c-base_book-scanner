@@ -8,6 +8,7 @@
       <p class="muted">The scanner registers jobs and uploads their pages and metadata. Open a job to work on its pages in the ScanTailor editor.</p>
     </div>
   </div>
+  {% for message in messages %}<p class="review-notice">{{ message }}</p>{% endfor %}
   <section class="list-stack">
     {% for job in jobs %}
       <article class="review-row" data-scan-job="{{ job.id }}" data-pipeline-status="{{ job.pipeline.key }}">
@@ -29,6 +30,7 @@
             </p>
           {% endif %}
           <p class="muted">Created {{ job.created_at }}</p>
+          {% if request.user.library_profile.role == "admin" %}<a href="{% url 'scan-job-delete' job.id %}?view=html">Delete scan job</a>{% endif %}
         </div>
         <span class="status{% if job.pipeline.css %} status-{{ job.pipeline.css }}{% endif %}" data-pipeline-label>{{ job.pipeline.label }}</span>
       </article>

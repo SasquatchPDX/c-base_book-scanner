@@ -1,29 +1,21 @@
-"""Member sign-in, sign-out and role-protected access."""
+"""Member sign-in and sign-out."""
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from functools import wraps
-
 from django.contrib.auth import authenticate, login, logout
-from django.contrib.auth.decorators import login_required
 from django.http import (
     HttpRequest,
-    HttpResponse,
-    HttpResponseForbidden,
-    JsonResponse,
 )
 from django.http.response import HttpResponseBase
 from django.shortcuts import redirect, render
 from django.utils.http import url_has_allowed_host_and_scheme
-from django.views.decorators.http import require_GET, require_http_methods, require_POST
+from django.views.decorators.http import require_http_methods, require_POST
 
 from . import (
     request_limits,
 )
 from .view_helpers import (
     _limited_response,
-    _profile_for_request,
 )
 
 
@@ -66,35 +58,3 @@ def library_login(request: HttpRequest) -> HttpResponseBase:
 def library_logout(request: HttpRequest) -> HttpResponseBase:
     logout(request)
     return redirect("library-login")
-
-
-def _require_role(
-    required_role: str,
-) -> Callable[
-    [Callable[[HttpRequest], HttpResponse]],
-    Callable[[HttpRequest], HttpResponse],
-]:
-    def decorator(
-        view_fn: Callable[[HttpRequest], HttpResponse],
-    ) -> Callable[[HttpRequest], HttpResponse]:
-        @wraps(view_fn)
-        def wrapped(request: HttpRequest) -> HttpResponse:
-            profile = _profile_for_request(request)
-            if profile is None or profile.is_disabled:
-                if request.user.is_authenticated:
-                    logout(request)
-                return HttpResponse("forbidden", status=403)
-            if profile.role != required_role:
-                return HttpResponseForbidden("forbidden")
-            return view_fn(request)
-
-        return wrapped
-
-    return decorator
-
-
-@require_GET
-@login_required
-@_require_role("admin")
-def admin_only(request: HttpRequest) -> JsonResponse:
-    return JsonResponse({"status": "admin"})

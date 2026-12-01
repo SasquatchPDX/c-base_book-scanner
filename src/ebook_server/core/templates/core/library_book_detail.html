@@ -13,6 +13,10 @@
       <h1>{{ book.title }}</h1>
       {% if book.subtitle %}<p class="subtitle">{{ book.subtitle }}</p>{% endif %}
       <p class="byline">{% for author in book.authors.all %}{{ author.full_name }}{% if not forloop.last %}, {% endif %}{% empty %}Unknown author{% endfor %}</p>
+      <p class="actions">
+        <a href="{% url 'library-book-metadata-edit' book.pk %}">Edit metadata</a>
+        <a href="{% url 'library-book-metadata-history' book.pk %}">Metadata history</a>
+      </p>
       <dl class="metadata">
         {% if book.publisher %}<div><dt>Publisher</dt><dd>{{ book.publisher }}</dd></div>{% endif %}
         {% if book.publication_date %}<div><dt>Published</dt><dd>{{ book.publication_date }}</dd></div>{% elif book.publication_year %}<div><dt>Published</dt><dd>{{ book.publication_year }}</dd></div>{% endif %}

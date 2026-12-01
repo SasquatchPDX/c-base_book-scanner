@@ -13,7 +13,7 @@ from django.test import Client, override_settings
 
 from ebook_server.core import auth
 from ebook_server.core.auth import Ldap3Adapter, LdapAuthenticationError, LdapBackend, LdapIdentity
-from ebook_server.core.models import AppUserProfile, get_or_create_profile
+from ebook_server.core.models import AppUserProfile, Book, get_or_create_profile
 from ebook_server.storage import (
     LocalFilesystemStorage,
     StorageUnavailableError,
@@ -223,7 +223,8 @@ def test_promote_admin_creates_admin_profile_that_survives_ldap_login() -> None:
 
     client = Client()
     client.force_login(user)
-    assert client.get("/admin-only/").status_code == 200
+    book = Book.objects.create(title="Admin route")
+    assert client.get(f"/library/books/{book.pk}/delete/").status_code == 200
     assert client.get("/admin/").status_code == 200
 
 

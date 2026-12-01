@@ -15,7 +15,6 @@ from uuid import UUID
 
 from django.contrib import messages
 from django.contrib.auth import get_user_model
-from django.contrib.auth.decorators import login_required
 from django.db import transaction
 from django.db.models import F
 from django.http import (
@@ -35,7 +34,12 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 
 from . import contributions
 from .models import AppUserProfile, ContributionEvent, ContributionKind, ReviewTask
-from .view_helpers import _active_library_profile, _request_payload, _wants_html
+from .view_helpers import (
+    _active_library_profile,
+    _request_payload,
+    _wants_html,
+    active_member_required,
+)
 
 ERASE_CONFIRMATION = "erase"
 
@@ -124,7 +128,7 @@ def _event_row(event: ContributionEvent) -> dict[str, Any]:
 
 
 @require_GET
-@login_required
+@active_member_required
 def my_contributions(request: HttpRequest) -> HttpResponseBase:
     if _active_library_profile(request) is None:
         return HttpResponseForbidden()
@@ -132,7 +136,7 @@ def my_contributions(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 @never_cache
 def member_profile(request: HttpRequest) -> HttpResponseBase:
     profile = _active_library_profile(request)
@@ -151,7 +155,7 @@ def member_profile(request: HttpRequest) -> HttpResponseBase:
     rank = None
     if contributions.enabled():
         card = contributions.scorecard(profile.user)
-        open_work = contributions.open_work_for(profile)
+        open_work = contributions.open_review_count()
         preference = card["preference"]
         if contributions.leaderboard_enabled() and preference and preference.leaderboard_opt_in:
             rank = contributions.leaderboard_rank(profile.user_id)
@@ -185,7 +189,7 @@ def member_profile(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_POST
-@login_required
+@active_member_required
 def my_leaderboard_preference(request: HttpRequest) -> HttpResponseBase:
     profile = _member(request)
     if profile is None:
@@ -229,7 +233,7 @@ def _export_response(data: dict[str, Any], filename: str) -> HttpResponse:
 
 
 @require_GET
-@login_required
+@active_member_required
 def my_contributions_export(request: HttpRequest) -> HttpResponseBase:
     profile = _member(request)
     if profile is None:
@@ -241,7 +245,7 @@ def my_contributions_export(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_POST
-@login_required
+@active_member_required
 def my_contributions_erase(request: HttpRequest) -> HttpResponseBase:
     profile = _member(request)
     if profile is None:
@@ -264,7 +268,7 @@ def landing_contributions(profile: AppUserProfile) -> dict[str, Any]:
     context: dict[str, Any] = {
         "help_library": {
             "stats": contributions.collective_stats(),
-            "reviews_available": contributions.open_work_for(profile),
+            "reviews_available": contributions.open_review_count(),
             "review_points": action_estimate(ContributionKind.REVIEW_RESOLVED, profile.user_id),
             "upload_points": action_estimate(ContributionKind.UPLOAD_ACCEPTED, profile.user_id),
         }
@@ -282,7 +286,7 @@ def landing_contributions(profile: AppUserProfile) -> dict[str, Any]:
 
 
 @require_GET
-@login_required
+@active_member_required
 def collective_stats(request: HttpRequest) -> HttpResponseBase:
     profile = _member(request)
     if profile is None:
@@ -294,7 +298,7 @@ def collective_stats(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def leaderboard(request: HttpRequest) -> HttpResponseBase:
     profile = _member(request)
     if not contributions.leaderboard_enabled():
@@ -470,7 +474,7 @@ def _apply_admin_action(action: str, payload: dict[str, Any], actor: Any) -> str
 
 
 @require_http_methods(["GET", "POST"])
-@login_required
+@active_member_required
 def contributions_admin(request: HttpRequest) -> HttpResponseBase:
     profile = _admin(request)
     if profile is None:
@@ -531,7 +535,7 @@ def contributions_admin(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def contributions_admin_export(request: HttpRequest, username: str) -> HttpResponseBase:
     profile = _admin(request)
     if profile is None:

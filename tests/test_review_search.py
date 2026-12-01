@@ -488,15 +488,16 @@ def test_new_terms_update_a_queued_search_and_are_rejected_while_one_runs(
 
 
 @pytest.mark.django_db(transaction=True)
-def test_search_actions_are_limited_to_owner_or_admin(
+def test_member_can_search_another_members_review(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _client, task, _import_job = _import_review(monkeypatch, tmp_path, "search-perm-owner")
     other = Client()
     other.force_login(get_or_create_profile("search-perm-other").user)
-    assert other.post(f"/reviews/{task.id}/search-again/").status_code == 403
-    assert other.get(f"/reviews/{task.id}/").status_code == 403
+    _use_providers(monkeypatch, _RecordingProvider("stub", []))
+    assert other.post(f"/reviews/{task.id}/search-again/").status_code == 202
+    assert other.get(f"/reviews/{task.id}/").status_code == 200
     admin = Client()
     admin.force_login(get_or_create_profile("search-perm-admin", role="admin").user)
     _use_providers(monkeypatch, _RecordingProvider("stub", []))

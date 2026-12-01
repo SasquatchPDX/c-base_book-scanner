@@ -11,7 +11,7 @@ from ebook_server.core.auth import (
     LdapIdentity,
     StubLdapAdapter,
 )
-from ebook_server.core.models import AppUserProfile, get_or_create_profile
+from ebook_server.core.models import AppUserProfile, Book, get_or_create_profile
 
 
 @pytest.mark.django_db(transaction=True)
@@ -111,19 +111,20 @@ def test_banned_user_profile_denies_library_access() -> None:
 
 
 @pytest.mark.django_db(transaction=True)
-def test_role_enforcement_for_admin_endpoint() -> None:
+def test_role_enforcement_for_book_deletion() -> None:
+    book = Book.objects.create(title="Admin route")
     normal_user_profile = get_or_create_profile("normal-member")
     normal_client = Client()
     normal_client.force_login(normal_user_profile.user)
 
-    admin_response = normal_client.get("/admin-only/")
+    admin_response = normal_client.get(f"/library/books/{book.pk}/delete/")
     assert admin_response.status_code == 403
 
     admin_profile = get_or_create_profile("admin-member", role="admin")
     admin_client = Client()
     admin_client.force_login(admin_profile.user)
 
-    admin_response_ok = admin_client.get("/admin-only/")
+    admin_response_ok = admin_client.get(f"/library/books/{book.pk}/delete/")
     assert admin_response_ok.status_code == 200
 
 

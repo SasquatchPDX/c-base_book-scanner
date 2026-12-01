@@ -218,7 +218,7 @@ def test_reader_endpoints_enforce_review_permissions(
     url = _url(task, "import", "text")
 
     assert Client().get(url).status_code == 302
-    assert _client("reader-mallory").get(url).status_code == 403
+    assert _client("reader-mallory").get(url).status_code == 200
     assert _client("reader-alice").get(url).status_code == 200
     assert _client("reader-admin", role=UserRole.ADMIN).get(url).status_code == 200
     get_or_create_profile("reader-banned", is_disabled=True)

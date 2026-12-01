@@ -9,7 +9,6 @@ from urllib.parse import urlencode
 
 import structlog
 from django.conf import settings as django_settings
-from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.db.models import Prefetch, Q
 from django.http import (
@@ -57,13 +56,14 @@ from .view_helpers import (
     _profile_for_request,
     _request_payload,
     _wants_html,
+    active_member_required,
 )
 
 logger = structlog.get_logger(__name__)
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_home(request: HttpRequest) -> HttpResponseBase:
     profile = _profile_for_request(request)
     if profile is None:
@@ -277,7 +277,7 @@ AUTHOR_INDEX_PAGE_SIZE: Final = 60
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_authors(request: HttpRequest) -> HttpResponseBase:
     """Author A-Z index (#28 Q1): authors with books, keyset-paginated by name."""
     profile = _active_library_profile(request)
@@ -334,7 +334,7 @@ _SHA256_RE: Final = re.compile(r"[0-9a-f]{64}")
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_cover_thumbnail(request: HttpRequest, sha256: str, size: str) -> HttpResponseBase:
     """A content-addressed cover thumbnail, cacheable forever by the member's browser.
 
@@ -660,7 +660,7 @@ def _previous_page_url(request: HttpRequest, result: search.SearchPage) -> str |
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_books(request: HttpRequest) -> HttpResponseBase:
     """Browse/search the library (#28): keyset cursors for browsing, ranked search by offset.
 
@@ -766,7 +766,7 @@ def library_books(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
     profile = _active_library_profile(request)
     if profile is None:
@@ -848,7 +848,7 @@ def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_book_download(
     request: HttpRequest,
     book_id: int,
@@ -911,7 +911,7 @@ def library_book_download(
 
 
 @require_GET
-@login_required
+@active_member_required
 def library_book_cover(
     request: HttpRequest,
     book_id: int,
@@ -951,7 +951,7 @@ def library_book_cover(
 
 
 @require_http_methods(["GET", "POST"])
-@login_required
+@active_member_required
 def library_book_delete(request: HttpRequest, book_id: int) -> HttpResponseBase:
     profile = _active_library_profile(request)
     if profile is None or not profile.is_admin():
@@ -998,7 +998,7 @@ def library_book_delete(request: HttpRequest, book_id: int) -> HttpResponseBase:
 
 
 @require_POST
-@login_required
+@active_member_required
 def library_book_conversion_request(
     request: HttpRequest,
     book_id: int,
@@ -1053,7 +1053,7 @@ def library_book_conversion_request(
 
 
 @require_POST
-@login_required
+@active_member_required
 def library_book_ocr_request(
     request: HttpRequest,
     book_id: int,
@@ -1107,7 +1107,7 @@ def library_book_ocr_request(
 
 
 @require_GET
-@login_required
+@active_member_required
 def conversion_job_status(
     request: HttpRequest,
     job_id: str,
@@ -1138,7 +1138,7 @@ def conversion_job_status(
 
 
 @require_POST
-@login_required
+@active_member_required
 def library_book_combine_parts(request: HttpRequest, book_id: int) -> HttpResponseBase:
     """Queue a combined whole-book file built from a multi-part work's parts (#60)."""
     profile = _active_library_profile(request)
@@ -1166,7 +1166,7 @@ def library_book_combine_parts(request: HttpRequest, book_id: int) -> HttpRespon
 
 
 @require_GET
-@login_required
+@active_member_required
 def combine_job_status(request: HttpRequest, job_id: str) -> HttpResponseBase:
     profile = _active_library_profile(request)
     if profile is None:
@@ -1188,7 +1188,7 @@ def combine_job_status(request: HttpRequest, job_id: str) -> HttpResponseBase:
 
 
 @require_GET
-@login_required
+@active_member_required
 def ocr_job_status(
     request: HttpRequest,
     job_id: str,

@@ -9,7 +9,6 @@ from typing import Any, cast
 
 import structlog
 from django.contrib import messages
-from django.contrib.auth.decorators import login_required
 from django.core.paginator import Paginator
 from django.db import transaction
 from django.http import (
@@ -71,30 +70,10 @@ from .view_helpers import (
     _profile_for_request,
     _request_payload,
     _wants_html,
+    active_member_required,
 )
 
 logger = structlog.get_logger(__name__)
-
-
-def _can_manage_review_task(
-    profile: AppUserProfile,
-    task: ReviewTask,
-    *,
-    allow_worker_failure: bool = False,
-) -> bool:
-    if task.processing_job_id is not None:
-        return allow_worker_failure and (
-            profile.role == "admin" or task.uploader_id == profile.user_id
-        )
-    if profile.role == "admin":
-        return True
-    import_job = task.import_job
-    if import_job is not None:
-        return import_job.uploader_id == profile.user_id
-    scan_job = task.scan_job
-    if scan_job is not None:
-        return scan_job.operator_id == profile.user_id
-    return False
 
 
 def _review_owner_id(task: ReviewTask) -> int | None:
@@ -475,14 +454,14 @@ def _build_manual_book_from_payload(payload: dict[str, Any]) -> Book:
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_queue(request: HttpRequest) -> HttpResponseBase:
     profile = _profile_for_request(request)
     if profile is None or profile.is_disabled:
         return HttpResponseForbidden()
 
     filters = queue_filters.filters_from(request.GET)
-    visible_tasks = queue_filters.visible_tasks(profile)
+    visible_tasks = queue_filters.visible_tasks()
     tasks = queue_filters.apply_filters(visible_tasks, filters).select_related(
         "import_job__uploader",
         "import_job__source_location",
@@ -541,6 +520,7 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
                 "rows": group_rows,
                 "groups": groups,
                 "count": paginator.count,
+                "filters_active": queue_filters.filters_active(filters),
                 "page_object": page_object,
                 "filters": filters,
                 "querystring": queue_filters.queue_querystring(filters, page_size),
@@ -643,7 +623,7 @@ def _group_sibling_review_tasks(
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_detail(request: HttpRequest, task_id: str) -> HttpResponseBase:
     profile = _profile_for_request(request)
     if profile is None or profile.is_disabled:
@@ -655,8 +635,6 @@ def review_detail(request: HttpRequest, task_id: str) -> HttpResponseBase:
         )
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task, allow_worker_failure=True):
-        return HttpResponseForbidden()
     if task.processing_job_id is not None:
         return worker_failure_views.detail(request, task)
 
@@ -854,7 +832,7 @@ def _accept_review_candidate(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_accept_candidate(
     request: HttpRequest,
     task_id: str,
@@ -867,7 +845,7 @@ def review_accept_candidate(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
 
     blocker = multipart.confirmation_blocker(task)
@@ -949,9 +927,8 @@ def _batch_accept_one(
                 task = ReviewTask.objects.select_for_update().get(pk=task_id)
             except ReviewTask.DoesNotExist:
                 return {**result, "outcome": "not_found"}
-            # Same rule as every single-task review action; checked before anything
-            # about the task (title, state, candidates) is revealed.
-            if not _can_manage_review_task(profile, task):
+            # Recovery tasks have their own actions and authorization rules.
+            if task.processing_job_id is not None:
                 return {**result, "outcome": "forbidden"}
             result["title"] = task.inferred_title or task.source_filename
             if task.state not in queue_filters.QUEUE_STATES:
@@ -1012,7 +989,7 @@ def _batch_accept_one(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_batch_accept(request: HttpRequest) -> HttpResponseBase:
     """Accept the top candidate of each selected task that is clearly unambiguous.
 
@@ -1081,7 +1058,7 @@ def review_batch_accept(request: HttpRequest) -> HttpResponseBase:
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_mark_unidentified(
     request: HttpRequest,
     task_id: str,
@@ -1094,7 +1071,7 @@ def review_mark_unidentified(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     _note_review_redecided(task, profile)
     task.state = ReviewTask.State.RESOLVED
@@ -1143,7 +1120,7 @@ def _closed_or_forbidden_review(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     if task.state in {ReviewTask.State.RESOLVED, ReviewTask.State.CANCELLED}:
         return HttpResponseBadRequest("review task is already closed")
@@ -1236,7 +1213,7 @@ def _queue_review_search(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_ask_llm(
     request: HttpRequest,
     task_id: str,
@@ -1249,7 +1226,7 @@ def review_ask_llm(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     if not llm.llm_enabled():
         return HttpResponseBadRequest("the AI identification assist is disabled")
@@ -1282,7 +1259,7 @@ def review_ask_llm(
 
 
 @require_GET
-@login_required
+@active_member_required
 def llm_identification_job_status(
     request: HttpRequest,
     job_id: str,
@@ -1303,7 +1280,7 @@ def llm_identification_job_status(
         )
     except (ReviewTask.DoesNotExist, ValueError, TypeError):
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     if _wants_html(request):
         if job.state in {ProcessingJob.JobState.SUCCESS, ProcessingJob.JobState.FAILED}:
@@ -1326,7 +1303,7 @@ def llm_identification_job_status(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_search_again(
     request: HttpRequest,
     task_id: str,
@@ -1353,7 +1330,7 @@ def review_search_again(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_isbn_lookup(
     request: HttpRequest,
     task_id: str,
@@ -1389,7 +1366,7 @@ def review_isbn_lookup(
 
 
 @require_GET
-@login_required
+@active_member_required
 def review_identification_job_status(
     request: HttpRequest,
     job_id: str,
@@ -1409,7 +1386,7 @@ def review_identification_job_status(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except (ReviewTask.DoesNotExist, ValueError, TypeError):
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     if _wants_html(request):
         if job.state == ProcessingJob.JobState.SUCCESS:
@@ -1425,7 +1402,7 @@ def review_identification_job_status(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_edit_search_terms(
     request: HttpRequest,
     task_id: str,
@@ -1438,7 +1415,7 @@ def review_edit_search_terms(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
 
     posted_terms = metadata_search.terms_from_payload(payload)
@@ -1476,7 +1453,7 @@ def review_edit_search_terms(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_manual_entry(
     request: HttpRequest,
     task_id: str,
@@ -1488,7 +1465,7 @@ def review_manual_entry(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
 
     blocker = multipart.confirmation_blocker(task)
@@ -1533,7 +1510,7 @@ def review_manual_entry(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_scanner_opf(request: HttpRequest, task_id: str) -> HttpResponseBase:
     """Scanner-OPF review actions (#130).
 
@@ -1550,7 +1527,7 @@ def review_scanner_opf(request: HttpRequest, task_id: str) -> HttpResponseBase:
         task = ReviewTask.objects.select_related("scan_job").get(pk=task_id)
     except (ReviewTask.DoesNotExist, ValueError):
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
     payload = _request_payload(request)
     action = str(payload.get("action") or "")
@@ -1602,7 +1579,7 @@ def review_scanner_opf(request: HttpRequest, task_id: str) -> HttpResponseBase:
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_merge_existing(
     request: HttpRequest,
     task_id: str,
@@ -1614,7 +1591,7 @@ def review_merge_existing(
         task = ReviewTask.objects.select_related("import_job", "scan_job").get(pk=task_id)
     except ReviewTask.DoesNotExist:
         return HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return HttpResponseForbidden()
 
     payload = _request_payload(request)
@@ -1661,7 +1638,7 @@ def _multipart_review_task(
         )
     except (ReviewTask.DoesNotExist, ValueError):
         return None, None, HttpResponseNotFound()
-    if not _can_manage_review_task(profile, task):
+    if task.processing_job_id is not None:
         return None, None, HttpResponseForbidden()
     if task.task_type != ReviewTask.TaskType.MULTIPART_WORK:
         return None, None, HttpResponseBadRequest("not a multi-part review")
@@ -1671,7 +1648,7 @@ def _multipart_review_task(
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_multipart_order(request: HttpRequest, task_id: str) -> HttpResponseBase:
     """Save the reviewer's part order/labels before confirming a multi-part work.
 
@@ -1715,7 +1692,7 @@ def review_multipart_order(request: HttpRequest, task_id: str) -> HttpResponseBa
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_multipart_acknowledge_incomplete(request: HttpRequest, task_id: str) -> HttpResponseBase:
     """Acknowledge the parts that block confirming a multi-part work.
 
@@ -1743,7 +1720,7 @@ def review_multipart_acknowledge_incomplete(request: HttpRequest, task_id: str) 
 
 
 @require_POST
-@login_required
+@active_member_required
 def review_multipart_reject(request: HttpRequest, task_id: str) -> HttpResponseBase:
     """Not one work: close the group and identify every file as its own import."""
     task, profile, error = _multipart_review_task(request, task_id)

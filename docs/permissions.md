@@ -1,0 +1,33 @@
+# Library permissions
+
+An active member has an authenticated account, an application profile, and no
+local ban. LDAP is the authentication authority. A local application role
+grants operational privileges, while Django staff status separately governs
+access to Django admin.
+
+| Action | Active member | Application admin |
+|---|---|---|
+| Browse, search, download, upload, convert, and view intake progress | Yes | Yes |
+| Open and resolve metadata reviews across all uploads, registered sources, and scans | Yes | Yes |
+| View worker-failure reviews | Yes | Yes |
+| Retry or acknowledge failed worker jobs | Requester only | Yes |
+| Edit book metadata and genres, read its history, and revert a change | Yes | Yes |
+| Work on scan pages, request rescans, and finish a cleaned book | Yes | Yes |
+| Delete a scan job and its working files | No | Yes |
+| Delete a canonical book and its published files | No | Yes |
+| Manage sources, storage, and local member access | No | Yes |
+| Adjust contribution points, weights, exclusions, or flag decisions | No | Yes |
+| Use Django admin | No | With Django staff permissions |
+| Control physical capture or abort a scanner job | Scanner device | Scanner device |
+
+Review decisions record the reviewer. Metadata edits and reverts record the
+editor and the old and new values. The scanner key is accepted only by the
+scanner API.
+
+On a book page, use **Edit metadata** to update its title, authors, ISBNs,
+language, publisher, description, or genres. **Metadata history** shows the
+editor and previous value. A stale form asks the editor to reload. Reverting a
+change records a new entry in the history.
+
+Scan deletion runs in a worker and logs the requesting admin. It cannot run
+while finalization is publishing a library variant.
