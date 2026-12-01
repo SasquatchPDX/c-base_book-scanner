@@ -35,10 +35,8 @@ pinned Nginx container to the host Uvicorn process and must not be deployed.
 ## libreflip scanner: TLS 1.3, LAN only (`serif-lan-tls.conf`)
 
 The scanner device API `/api/scanner/v1/` must only be reachable inside the
-LAN and only over TLS 1.3 (contract: libreflip/serif
-`docs/sans-serif-interface.md` §3, merged in
-[libreflip/serif#37](https://github.com/libreflip/serif/pull/37), pinned at
-[`d120d15`](https://github.com/libreflip/serif/blob/d120d156d30bc422bdb535e469c5711704c689cb/docs/sans-serif-interface.md)).
+LAN and must use TLS 1.3 (contract §3). See the reference in
+[Scanner protocol](../../docs/scanner-protocol.md).
 `serif-lan-tls.conf` is the front end for that: a `listen 443 ssl` server with
 `ssl_protocols TLSv1.3`, LAN `allow`/`deny`, `server_tokens off`, a 150m
 server-level `client_max_body_size` and 64m for `/api/scanner/`, plus a
