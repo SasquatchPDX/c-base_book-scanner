@@ -65,8 +65,38 @@ keep their original amounts.
 
 Enable `deploy/systemd/book-scanner-contributions.timer` or run the command
 daily from cron. Maintenance checks outcomes for reversals and folds detail
-older than `BOOK_SCANNER_CONTRIBUTIONS_RETENTION_MONTHS` into monthly totals.
-Admins can also run it from the recognition admin page.
+older than `BOOK_SCANNER_CONTRIBUTIONS_RETENTION_MONTHS` into monthly totals,
+then runs a report-only ledger verification. Admins can also run it from the
+recognition admin page.
+
+### Ledger verification
+
+Awards are recorded when the outcome happens, so a missed emitter call (a bug,
+or an edit through Django admin or SQL) would otherwise go unnoticed.
+`manage.py verify_contributions` recomputes what the source tables call for
+and reports every difference:
+
+| Category | Meaning | `--fix` |
+|---|---|---|
+| `stale_award` | A settled award whose outcome no longer stands has no clawback | Claws it back |
+| `missing_review_award` | A review resolved by a member has no award (and no later correction) | Records it at the decision time |
+| `missing_scan_award` | A scan in the library has no award for a member with final pages | Records it |
+| `missing_metadata_award` | A rewarded metadata edit (not undone, not a self-undo) is in no award | Records it at the edit time |
+| `unpriced_award` | A settled award has no points | Report only |
+| `pending_award` | A legacy award is still pending | Report only; run `settle_contributions` |
+| `clawback_mismatch` | A clawback does not cancel its award exactly | Report only; adjust or void on the admin page |
+
+Missing awards are only looked for from the first recorded award (outcomes from
+before the feature was enabled are not owed); `--since YYYY-MM-DD` overrides
+that. Uploads are only checked for stale awards: whether an upload was owed
+points depends on what the library held at the time, which the tables cannot
+reconstruct. `--json` prints the report.
+
+The daily maintenance stores a report-only run. The admin page shows the last
+result, its categories and the first 200 differences, with **Verify now** and
+**Verify and repair**. Repairs go through the normal award and clawback paths,
+so the ledger stays append-only and the soft cap applies as it did on the day
+of the outcome.
 
 ### What counts as a reversal
 
@@ -175,7 +205,4 @@ These parts of the design need prerequisites that do not exist in the codebase:
 - **Rescans** count once through each rewarded scan's final page set.
 - **Campaigns** and a dedicated queue with assigned spot-check tasks are
   later phases.
-- A **`verify_contributions`** command that recomputes the ledger from source
-  tables is not implemented; settlement's snapshot comparison covers reversal
-  detection.
 - Outcomes from before the feature was enabled are not backfilled.

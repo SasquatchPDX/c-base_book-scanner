@@ -2698,3 +2698,27 @@ class ContributionMonthlyTotal(models.Model):
 
     def __str__(self) -> str:
         return f"{self.user_id}:{self.month}:{self.kind}:{self.points}"
+
+
+class ContributionVerification(models.Model):
+    """One run of ``verify_contributions`` (#242): ledger differences from the sources."""
+
+    started_at = models.DateTimeField()
+    finished_at = models.DateTimeField()
+    fixed = models.BooleanField(default=False)
+    since = models.DateTimeField(null=True, blank=True)
+    # Number of differences per category, e.g. {"missing_review_award": 2}.
+    counts = models.JSONField(default=dict, blank=True)
+    # The first differences found (bounded), for the admin page.
+    differences = models.JSONField(default=list, blank=True)
+    errors = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        ordering = ("-started_at",)
+
+    def __str__(self) -> str:
+        return f"verification {self.started_at:%Y-%m-%d %H:%M} {sum(self.counts.values())}"
+
+    @property
+    def total(self) -> int:
+        return sum(int(value) for value in self.counts.values())

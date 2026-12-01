@@ -645,8 +645,13 @@ def settle(*, now: datetime | None = None) -> SettlementReport:
 
 
 def settle_job() -> dict[str, Any]:
-    """RQ entry point for the periodic settlement run."""
-    return settle().as_dict()
+    """RQ entry point for the daily run: settlement, then a report-only verification."""
+    from . import contribution_verification
+
+    result = settle().as_dict()
+    if not result["skipped"]:
+        result["verification"] = contribution_verification.verify().counts
+    return result
 
 
 # --- Retention ---------------------------------------------------------------------------
