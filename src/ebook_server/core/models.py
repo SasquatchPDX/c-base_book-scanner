@@ -2463,6 +2463,7 @@ class ContributionKind(models.TextChoices):
     REVIEW_RESOLVED = "review_resolved", "Review resolved"
     REVIEW_UNIDENTIFIED = "review_unidentified", "Review marked unidentified"
     SCAN_COMPLETED = "scan_completed", "Scan finished into the library"
+    METADATA_CORRECTION = "metadata_correction", "Metadata correction"
     CLAWBACK = "clawback", "Clawback"
     ADMIN_ADJUSTMENT = "admin_adjustment", "Admin adjustment"
 
@@ -2620,7 +2621,11 @@ class ContributorPreference(models.Model):
 
 
 class ReviewDecisionCorrection(models.Model):
-    """A later finding that a resolved ReviewTask decision no longer stands."""
+    """A later finding that a recorded contribution outcome no longer stands.
+
+    Most rows concern a resolved ReviewTask. A ``metadata_reverted`` row instead names
+    the metadata-correction event whose change was undone (#251).
+    """
 
     class Source(models.TextChoices):
         REOPENED = "reopened", "Review reopened"
@@ -2629,11 +2634,21 @@ class ReviewDecisionCorrection(models.Model):
         BOOK_MERGED = "book_merged", "Resolved book merged away"
         SPOT_CHECK = "spot_check", "Spot-check found it wrong"
         ADMIN = "admin", "Admin flagged it wrong"
+        METADATA_REVERTED = "metadata_reverted", "Metadata change reverted"
 
     review_task = models.ForeignKey(
         ReviewTask,
         on_delete=models.CASCADE,
+        null=True,
+        blank=True,
         related_name="decision_corrections",
+    )
+    contribution_event = models.ForeignKey(
+        ContributionEvent,
+        on_delete=models.CASCADE,
+        null=True,
+        blank=True,
+        related_name="corrections",
     )
     found_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -2642,15 +2657,22 @@ class ReviewDecisionCorrection(models.Model):
         blank=True,
         related_name="+",
     )
-    source = models.CharField(max_length=16, choices=Source.choices)
+    source = models.CharField(max_length=24, choices=Source.choices)
     note = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
         indexes = [models.Index(fields=["review_task", "created_at"])]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(review_task__isnull=False)
+                | models.Q(contribution_event__isnull=False),
+                name="review_correction_has_subject",
+            ),
+        ]
 
     def __str__(self) -> str:
-        return f"{self.review_task_id}:{self.source}"
+        return f"{self.review_task_id or self.contribution_event_id}:{self.source}"
 
 
 class ContributionMonthlyTotal(models.Model):

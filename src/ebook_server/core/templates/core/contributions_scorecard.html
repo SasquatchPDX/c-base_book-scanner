@@ -41,7 +41,7 @@
         <article class="review-row">
           <div class="grow">
             <h3>{{ event.get_kind_display }}</h3>
-            <p class="muted">{{ event.occurred_at|date:"Y-m-d H:i" }}{% if event.review_task_id %} · review #{{ event.review_task_id }}{% endif %}{% if event.reason %} · {{ event.reason }}{% endif %}</p>
+            <p class="muted">{{ event.occurred_at|date:"Y-m-d H:i" }}{% if event.review_task_id %} · review #{{ event.review_task_id }}{% elif event.book_id %} · <a href="{% url 'library-book-detail' event.book_id %}">book #{{ event.book_id }}</a>{% endif %}{% if event.reason %} · {{ event.reason }}{% endif %}</p>
           </div>
           <span class="status status-{{ event.state }}">{% if event.points is not None %}{{ event.points }} points{% else %}{{ event.get_state_display }}{% endif %}</span>
         </article>

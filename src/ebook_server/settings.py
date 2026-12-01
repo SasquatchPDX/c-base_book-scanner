@@ -228,6 +228,10 @@ class Settings(BaseSettings):
     contributions_daily_soft_cap: float = 50.0
     contributions_retention_months: int = 24
     contributions_season: Literal["month", "quarter"] = "month"
+    # Metadata corrections (#251): saves of one book within this window count once, and
+    # restoring the old value within the revert period claws the points back.
+    contributions_metadata_edit_window_minutes: int = 10
+    contributions_metadata_revert_days: int = 30
     # Deprecated, ignored (#195): Page Split was removed, every image is one page.
     # Kept only so existing .env files that still set them keep loading.
     scan_default_capture_layout: str = ""
@@ -563,6 +567,10 @@ BOOK_SCANNER_LEADERBOARD_ENABLED = settings.leaderboard_enabled
 BOOK_SCANNER_CONTRIBUTIONS_DAILY_SOFT_CAP = settings.contributions_daily_soft_cap
 BOOK_SCANNER_CONTRIBUTIONS_RETENTION_MONTHS = settings.contributions_retention_months
 BOOK_SCANNER_CONTRIBUTIONS_SEASON = settings.contributions_season
+BOOK_SCANNER_CONTRIBUTIONS_METADATA_EDIT_WINDOW_MINUTES = (
+    settings.contributions_metadata_edit_window_minutes
+)
+BOOK_SCANNER_CONTRIBUTIONS_METADATA_REVERT_DAYS = settings.contributions_metadata_revert_days
 # Normalised to end in "/" so links are built as PUBLIC_BASE_URL + "j/<job_id>".
 BOOK_SCANNER_PUBLIC_BASE_URL = (
     settings.public_base_url.strip().rstrip("/") + "/" if settings.public_base_url.strip() else ""
