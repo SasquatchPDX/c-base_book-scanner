@@ -37,6 +37,7 @@
         <header class="st-left-header">
           <a class="st-back" href="{% url 'scan-jobs' %}?view=html">← Scan jobs</a>
           <h1 title="{{ job.provisional_title }}">{{ job.provisional_title|default:"Untitled scan" }}</h1>
+          {% if job.operator_display %}<p class="st-job-line">Operator: {{ job.operator_display }}</p>{% endif %}
           {% if job.book %}<p class="st-job-line">Library book: <a href="{% url 'library-book-detail' job.book_id %}?view=html">{{ job.book.title }}</a></p>{% endif %}
           {% if job.state == 'captured' %}<p class="st-job-line" data-raw-scan>Raw scan: joins the library after finish.</p>{% endif %}
           {% if job.completeness_flags %}

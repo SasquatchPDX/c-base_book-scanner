@@ -390,14 +390,20 @@ def test_recovery_schema_rollback_preserves_populated_history() -> None:
     current = [("core", "0048_worker_failure_reviews")]
     try:
         MigrationExecutor(connection).migrate(previous)
-        MigrationExecutor(connection).migrate(current)
-        job = failed_job()
+        executor = MigrationExecutor(connection)
+        executor.migrate(current)
+        # Seed the recovery history using only fields available at this migration.
+        apps = executor.loader.project_state(current).apps
+        historical_jobs = apps.get_model("core", "ProcessingJob").objects
+        historical_reviews = apps.get_model("core", "ReviewTask").objects
+        job = historical_jobs.create(job_type="conversion", state="failed")
+        task = historical_reviews.create(processing_job_id=job.pk, task_type="worker_failure")
+        historical_jobs.filter(pk=job.pk).update(recovery_task_id=task.pk)
         with pytest.raises(IrreversibleError, match="Recovery history exists"):
             MigrationExecutor(connection).migrate(previous)
         # The guard runs before removing either FK or the three-source constraint.
-        job.refresh_from_db()
-        assert ReviewTask.objects.filter(processing_job=job).exists()
-        assert job.recovery_task_id is not None
+        assert historical_reviews.filter(pk=task.pk, processing_job_id=job.pk).exists()
+        assert historical_jobs.filter(pk=job.pk, recovery_task_id=task.pk).exists()
     finally:
         # Back to the newest schema, not just 0048, so later tests see current models.
         executor = MigrationExecutor(connection)

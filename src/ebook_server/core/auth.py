@@ -5,6 +5,7 @@ from __future__ import annotations
 import ssl
 from dataclasses import dataclass
 from functools import lru_cache
+from math import ceil
 from urllib.parse import urlparse
 
 from django.conf import settings
@@ -97,12 +98,15 @@ class Ldap3Adapter(LdapAdapter):
             get_info=NONE,
         )
 
-    def _connection(self, bind_dn: str, password: str) -> Connection:
+    def _connection(
+        self, bind_dn: str, password: str, *, receive_timeout: int | None = None
+    ) -> Connection:
         connection = Connection(
             self.server,
             user=bind_dn or None,
             password=password or None,
             raise_exceptions=True,
+            receive_timeout=receive_timeout,
         )
         try:
             connection.open()
@@ -116,6 +120,40 @@ class Ldap3Adapter(LdapAdapter):
             connection.unbind()
             raise LdapAuthenticationError("LDAP bind failed") from exc
         return connection
+
+    def lookup_scan_operator(self, username: str) -> LdapIdentity | None:
+        """Find a member by the configured user search, without a member password."""
+        base = str(settings.BOOK_SCANNER_LDAP_USER_SEARCH_BASE).strip()
+        if not base:
+            raise LdapAuthenticationError("LDAP user search base must be configured")
+        query = str(settings.BOOK_SCANNER_LDAP_USER_SEARCH_FILTER).format(
+            username=escape_filter_chars(username.strip()),
+        )
+        uid_attribute = str(settings.BOOK_SCANNER_LDAP_USERNAME_ATTRIBUTE).strip() or "uid"
+        mail_attribute = str(settings.BOOK_SCANNER_LDAP_EMAIL_ATTRIBUTE).strip()
+        attributes = [uid_attribute, mail_attribute] if mail_attribute else [uid_attribute]
+        timeout = max(1, ceil(float(settings.BOOK_SCANNER_LDAP_CONNECT_TIMEOUT)))
+        conn = self._connection(
+            str(settings.BOOK_SCANNER_LDAP_SERVICE_BIND_DN),
+            str(settings.BOOK_SCANNER_LDAP_SERVICE_BIND_PASSWORD),
+            receive_timeout=timeout,
+        )
+        try:
+            conn.search(base, query, attributes=attributes, size_limit=2, time_limit=timeout)
+            if not conn.result or conn.result.get("result") != 0:
+                raise LdapAuthenticationError("LDAP member search did not complete")
+            entries = conn.entries
+            if len(entries) != 1:
+                return None
+            attrs = entries[0].entry_attributes_as_dict
+            uid = _first_value(attrs.get(uid_attribute))
+            if not uid or canonical_ldap_uid(uid) != canonical_ldap_uid(username):
+                raise LdapAuthenticationError("LDAP result does not identify the requested uid")
+            return LdapIdentity(uid, _first_value(attrs.get(mail_attribute)))
+        except (LDAPException, OSError) as exc:
+            raise LdapAuthenticationError("LDAP member search failed") from exc
+        finally:
+            conn.unbind()
 
     def _resolve_user_dn(self, username: str) -> str:
         template = str(settings.BOOK_SCANNER_LDAP_USER_DN_TEMPLATE).strip()

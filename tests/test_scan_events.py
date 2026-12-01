@@ -7,17 +7,22 @@ from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from django.test import Client
 
-from ebook_server.core import intake, scan_events, scan_pipeline, views
+from ebook_server.core import intake, scan_events, scan_pipeline, scanner_operator, views
+from ebook_server.core.auth import LdapAuthenticationError, LdapIdentity
 from ebook_server.core.models import (
+    AppUserProfile,
     Book,
+    FileVariant,
     ProcessingJob,
     ScanEvent,
     ScanJob,
     ScanPage,
+    StorageLocation,
     get_or_create_profile,
 )
 from ebook_server.core.scanner_auth import generate_key, hash_key
@@ -126,6 +131,169 @@ def _stored(job_id: str = JOB_ID) -> list[tuple[str, int | None, str]]:
 
 def _job_file(app_data: Path, job_id: str = JOB_ID) -> Path:
     return app_data / "scan-artifacts" / "scan-jobs" / job_id / "scan.jsonl"
+
+
+def _operator_line(name: Any) -> str:
+    return json.dumps({"type": "job", "operator": name})
+
+
+@pytest.fixture
+def operator_directory(settings: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    settings.BOOK_SCANNER_LDAP_MODE = "ldap"
+    settings.BOOK_SCANNER_LDAP_SERVER_URI = "ldaps://ldap.example.test"
+    settings.BOOK_SCANNER_QUEUE_URL = None
+    directory = Mock()
+    monkeypatch.setattr(scanner_operator, "get_ldap3_adapter", lambda: directory)
+    return directory.lookup_scan_operator
+
+
+def test_job_operator_resolves_member_without_a_browser_login(
+    job: ScanJob, post: Any, operator_directory: Any
+) -> None:
+    operator_directory.return_value = LdapIdentity(username="Alice", email="alice@example.test")
+    assert post(1, [_operator_line(" Alice ")]).status_code == 200
+    job.refresh_from_db()
+    profile = AppUserProfile.objects.get(ldap_uid="Alice")
+    assert profile.role == "normal"
+    assert profile.user.email == "alice@example.test"
+    assert not profile.user.has_usable_password()
+    assert job.operator_id == profile.user_id
+    assert job.operator_name == " Alice "
+    assert job.operator_display == "Alice"
+
+
+def test_job_operator_keeps_latest_valid_name_and_renders_anonymous(
+    job: ScanJob, post: Any, operator_directory: Any
+) -> None:
+    operator_directory.return_value = LdapIdentity(username="Alice")
+    assert post(1, [_operator_line("Alice")]).status_code == 200
+    operator_directory.return_value = None
+    bad_lines = [_operator_line(name) for name in (12, "x" * 65, "\x00", "\ud800")]
+    lines = [_operator_line("alien"), *bad_lines, JOB_LINE]
+    assert post(2, lines).status_code == 200
+    assert [raw for _origin, _line_no, raw in _stored()][1:] == lines
+    job.refresh_from_db()
+    assert job.operator_id is None
+    assert job.operator_name == "alien"
+    assert job.operator_resolution == ScanJob.OperatorResolution.ANONYMOUS
+    assert not AppUserProfile.objects.filter(ldap_uid="alien").exists()
+    assert operator_directory.call_count == 2
+
+    member = Client()
+    member.force_login(get_or_create_profile("viewer").user)
+    assert b"alien (anonymous)" in member.get("/scan/jobs/?view=html").content
+    editor = member.get(f"/scan/jobs/{job.pk}/editor/")
+    assert b"alien (anonymous)" in editor.content
+
+    job.state = ScanJob.State.CAPTURED
+    job.save(update_fields=["state"])
+    assert b"alien (anonymous)" in member.get("/scan/raw/?view=html").content
+
+    book = Book.objects.create(title="Attributed scan")
+    job.book = book
+    job.state = ScanJob.State.COMPLETE
+    job.save(update_fields=["book", "state"])
+    processing = ProcessingJob.objects.create(
+        job_type=ProcessingJob.JobType.SCAN_FINALIZATION,
+        state=ProcessingJob.JobState.SUCCESS,
+        details={"scan_job_id": job.pk},
+    )
+    finalization = member.get(f"/scan-finalizations/{processing.job_id}/?view=html")
+    assert b"alien (anonymous)" in finalization.content
+    detail = member.get(f"/library/books/{book.pk}/?view=html")
+    assert b"Scan provenance" in detail.content
+    assert b"alien (anonymous)" in detail.content
+
+
+def test_book_scan_provenance_uses_variant_snapshot_after_job_is_removed(job: ScanJob) -> None:
+    book = Book.objects.create(title="Attributed scan")
+    job.book = book
+    job.state = ScanJob.State.COMPLETE
+    job.operator_name = "current operator"
+    job.operator_resolution = ScanJob.OperatorResolution.ANONYMOUS
+    job.save()
+    storage = StorageLocation.objects.create(identifier="scan-provenance", base_path="default")
+    FileVariant.objects.create(
+        book=book,
+        format="pdf",
+        mime_type="application/pdf",
+        original_filename="scan.pdf",
+        storage_location=storage,
+        storage_identifier="scan.pdf",
+        size_bytes=1,
+        sha256="0" * 64,
+        source_type=FileVariant.SourceType.CLEANED,
+        processing_state=FileVariant.ProcessingState.COMPLETE,
+        converter_options={
+            "scan_job_id": job.pk,
+            "scan_operator_display": "Recorded operator",
+        },
+    )
+    member = Client()
+    member.force_login(get_or_create_profile("viewer").user)
+    detail_url = f"/library/books/{book.pk}/?view=html"
+    assert b"current operator (anonymous)" in member.get(detail_url).content
+
+    job.delete()
+    detail = member.get(detail_url)
+    assert b"Recorded operator" in detail.content
+    assert b"/editor/" not in detail.content
+
+
+def test_job_without_operator_does_not_lookup_ldap(
+    job: ScanJob, post: Any, operator_directory: Any
+) -> None:
+    assert post(1, [JOB_LINE]).status_code == 200
+    job.refresh_from_db()
+    assert job.operator_id is None
+    assert job.operator_name == ""
+    operator_directory.assert_not_called()
+
+
+def test_job_operator_dispatches_resolution_to_the_metadata_worker(
+    job: ScanJob, post: Any, operator_directory: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    queue = Mock()
+    monkeypatch.setattr(scanner_operator, "get_metadata_queue", lambda: queue)
+    assert post(1, [_operator_line("Alice")]).status_code == 200
+    queue.enqueue.assert_called_once_with(scanner_operator.resolve_operator, job.pk, "Alice")
+    operator_directory.assert_not_called()
+    job.refresh_from_db()
+    assert job.operator_display == "Alice (LDAP unresolved)"
+
+
+def test_job_event_retries_an_unresolved_operator(
+    job: ScanJob, post: Any, operator_directory: Any
+) -> None:
+    operator_directory.side_effect = [
+        LdapAuthenticationError("unavailable"),
+        LdapIdentity(username="Alice"),
+    ]
+    assert post(1, [_operator_line("Alice")]).status_code == 200
+    job.refresh_from_db()
+    assert job.operator_id is None
+    assert job.operator_display == "Alice (LDAP unresolved)"
+    assert not AppUserProfile.objects.filter(ldap_uid="Alice").exists()
+    assert post(2, [JOB_LINE]).status_code == 200
+    job.refresh_from_db()
+    assert job.operator is not None
+    assert job.operator_display == "Alice"
+
+
+def test_late_ldap_response_cannot_override_newer_operator(
+    job: ScanJob, post: Any, operator_directory: Any
+) -> None:
+    def replace(name: str) -> LdapIdentity:
+        assert name == "Alice"
+        ScanJob.objects.filter(pk=job.pk).update(operator_name="Bob")
+        return LdapIdentity(username="Alice")
+
+    operator_directory.side_effect = replace
+    assert post(1, [_operator_line("Alice")]).status_code == 200
+    job.refresh_from_db()
+    assert job.operator_id is None
+    assert job.operator_display == "Bob (LDAP unresolved)"
+    assert not AppUserProfile.objects.filter(ldap_uid="Alice").exists()
 
 
 # --- storing and idempotency --------------------------------------------------------------

@@ -18,6 +18,7 @@
             · {{ summary.open_rescans }} open rescan{{ summary.open_rescans|pluralize }}
             {% if summary.job.scanner_id %}· {{ summary.job.scanner_id }}{% endif %}
           </p>
+          {% if summary.job.operator_display %}<p class="muted">Operator: {{ summary.job.operator_display }}</p>{% endif %}
           {% if summary.metadata.opf_version %}
             <p data-raw-scan-opf>
               {{ summary.metadata.authors|join:", "|default:"Unknown author" }}

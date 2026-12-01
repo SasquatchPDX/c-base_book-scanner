@@ -457,6 +457,7 @@ def create_cleaned_variant_for_scan_job(
         converter_version="pipeline-v1",
         converter_options={
             "scan_job_id": str(job.id),
+            "scan_operator_display": job.operator_display,
             "source_kind": "scan_output_or_explicit_raw_override",
             "allow_raw_pages": allow_raw_pages,
             "lineage": lineage,

@@ -986,6 +986,14 @@ class ScanJob(BookLinkedRecord):
         SCANNER = "scanner", "Scanner API"
         WEB = "web", "Web"
 
+    class OperatorResolution(models.TextChoices):
+        UNSTATED = "", "Unstated"
+        UNRESOLVED = "unresolved", "LDAP unresolved"
+        ANONYMOUS = "anonymous", "Anonymous"
+        MEMBER = "member", "Member"
+
+    MAX_OPERATOR_NAME_LENGTH = 64
+
     # An opaque, immutable string (#126, libreflip contract §4.1/D1): the scanner-assigned
     # ID (YYYYMMDDTHHMMSSZ[-N]) for jobs registered over /api/scanner/v1/, a canonical
     # UUID string for jobs created in the web UI. See core.scan_job_ids.
@@ -1008,6 +1016,13 @@ class ScanJob(BookLinkedRecord):
         null=True,
         blank=True,
         related_name="scan_jobs",
+    )
+    operator_name = models.CharField(max_length=MAX_OPERATOR_NAME_LENGTH, blank=True, default="")
+    operator_resolution = models.CharField(
+        max_length=10,
+        choices=OperatorResolution.choices,
+        default=OperatorResolution.UNSTATED,
+        blank=True,
     )
     book = models.ForeignKey(
         Book,
@@ -1059,6 +1074,16 @@ class ScanJob(BookLinkedRecord):
     # A replacement page arrived after the job was complete (§5): the job is back in
     # `captured` and its existing library variants stay until the next finish.
     refinish_needed = models.BooleanField(default=False)
+
+    @property
+    def operator_display(self) -> str:
+        if self.operator is not None:
+            return self.operator.get_username()
+        if not self.operator_name:
+            return ""
+        if self.operator_resolution == self.OperatorResolution.ANONYMOUS:
+            return f"{self.operator_name.strip()} (anonymous)"
+        return f"{self.operator_name.strip()} (LDAP unresolved)"
 
     class Meta:
         indexes = [
@@ -2432,7 +2457,8 @@ def get_or_create_profile(
         return profile
     user = user_model.objects.filter(username__iexact=ldap_uid).order_by("pk").first()
     if user is None:
-        user = user_model.objects.create(username=ldap_uid, is_active=True)
+        # A first login can race an attribution worker for the same directory uid.
+        user, _ = user_model.objects.get_or_create(username=ldap_uid, defaults={"is_active": True})
     normalized_role = role.value if isinstance(role, UserRole) else role
     profile, _created = AppUserProfile.objects.get_or_create(
         ldap_uid=ldap_uid,
