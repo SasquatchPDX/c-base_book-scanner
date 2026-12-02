@@ -111,8 +111,9 @@ test("a member completes digital intake, review, search, download, and conversio
       await expect(image).toHaveAttribute("loading", "lazy");
       await expect(image).toHaveAttribute("width", /\d+/);
     }
-    await member.goto("/library/authors/?view=html&letter=A");
-    await member.getByRole("link", { name: "Ada Digital" }).click();
+    // The author index files authors by surname and lists them "Surname, Given" (#257).
+    await member.goto("/library/authors/?view=html&letter=D");
+    await member.getByRole("link", { name: "Digital, Ada" }).click();
     await expect(member).toHaveURL(/[?&]author_id=\d+/);
     await expect(member.getByRole("link", { name: title })).toBeVisible();
 
