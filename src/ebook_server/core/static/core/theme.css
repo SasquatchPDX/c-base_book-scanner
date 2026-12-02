@@ -153,3 +153,8 @@ pre,.editor-message{background:var(--surface-2);color:var(--ink)}
 /* Footer: centred within the page content width. */
 footer{padding:20px 0;text-align:center}
 .footer-inner{width:min(1180px,calc(100% - 32px));margin:0 auto;font-size:.85rem}
+
+/* Sticky footer: short pages push the footer to the bottom of the window. */
+.site-body{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+.site-body>.page-shell{flex:1 0 auto}
+.site-body>footer{flex-shrink:0}
