@@ -102,10 +102,16 @@ test("a member completes digital intake, review, search, download, and conversio
     await member.getByRole("button", { name: "Accept" }).click();
 
     // Search-first landing page (#28): shelf, facet link and author index, no JavaScript needed.
-    await member.goto("/library/?view=html");
-    await expect(member.getByRole("search")).toBeVisible();
+    // The shelf lists only books with a front cover, which a background job extracts after
+    // the accept, so reload until the book is on it.
     const recentlyAdded = member.getByRole("region", { name: "Recently added" });
-    await expect(recentlyAdded.getByRole("link", { name: new RegExp(title) })).toBeVisible();
+    await expect(async () => {
+      await member.goto("/library/?view=html");
+      await expect(recentlyAdded.getByRole("link", { name: new RegExp(title) })).toBeVisible({
+        timeout: 1_000,
+      });
+    }).toPass({ timeout: 30_000, intervals: [300, 600, 1200] });
+    await expect(member.getByRole("search")).toBeVisible();
     const facets = member.getByRole("navigation", { name: "Browse by facet" });
     await facets.getByRole("link", { name: "EPUB", exact: true }).click();
     await expect(member).toHaveURL(/[?&]format=epub(&|$)/);
