@@ -177,18 +177,16 @@ def _library_landing_context() -> dict[str, Any]:
     """Search-first landing page (#28 Q1): search box, global facets, shelves, indexes.
 
     Global facet counts, the total and the language shelves come from a
-    five-minute cache; "Recently added" and "Recently identified" are live.
+    five-minute cache; "Recently added" is live.
     """
     facets = search.global_facets([facet for facet, _heading in LANDING_FACETS])
     recent_ids = search.newest_book_ids(limit=SHELF_SIZE)
-    identified_ids = search.recently_identified_book_ids(limit=SHELF_SIZE)
     language_shelves = _language_shelf_ids(facets.get("language", []))
     books = _shelf_books(
         list(
             dict.fromkeys(
                 [
                     *recent_ids,
-                    *identified_ids,
                     *(i for _l, _k, ids in language_shelves for i in ids),
                 ]
             )
@@ -204,12 +202,6 @@ def _library_landing_context() -> dict[str, Any]:
             "title": "Recently added",
             "books": cards(recent_ids),
             "see_all": urlencode({"view": "html", "sort": "-created_at"}),
-        },
-        {
-            "id": "recently-identified",
-            "title": "Recently identified",
-            "books": cards(identified_ids),
-            "see_all": None,
         },
     ]
     for value, key, ids in language_shelves:

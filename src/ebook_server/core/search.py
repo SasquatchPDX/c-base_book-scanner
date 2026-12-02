@@ -1506,36 +1506,6 @@ def newest_book_ids(*, limit: int, language: str = "") -> list[int]:
     return list(books.order_by("-created_at", "-id").values_list("id", flat=True)[:limit])
 
 
-_IDENTIFYING_DECISIONS: Final = (
-    "accept_candidate",
-    "manual_entry",
-    "merged_book",
-)
-
-
-def recently_identified_book_ids(*, limit: int) -> list[int]:
-    """Books most recently resolved through manual review, newest decision first."""
-    from .models import ReviewTask
-
-    rows = (
-        ReviewTask.objects.filter(
-            state=ReviewTask.State.RESOLVED,
-            decision__in=_IDENTIFYING_DECISIONS,
-            resolved_book__isnull=False,
-            decided_at__isnull=False,
-        )
-        .order_by("-decided_at", "-id")
-        .values_list("resolved_book_id", flat=True)[: limit * 4]
-    )
-    unique: list[int] = []
-    for book_id in rows:
-        if book_id is not None and book_id not in unique:
-            unique.append(book_id)
-        if len(unique) == limit:
-            break
-    return unique
-
-
 # ------------------------------------------------------------- author index
 
 AUTHOR_INDEX_SORT: Final = "authors"

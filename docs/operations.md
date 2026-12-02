@@ -2075,14 +2075,14 @@ should stay at 0; anything else means indexing failed for those books.
 ### Landing page and author index
 
 `/library/` is search-first (#28): a search box, a facet sidebar with global
-counts (format, language, genre, category, author, decade, cover), shelves
-("Recently added", "Recently identified" from review, and "New in <language>"
-for the second and third most common languages) and an author A–Z index at
+counts (genre, author, language, decade, cover, format), shelves ("Recently
+added" and "New in <language>" for the second and third most common languages)
+and an author A–Z index at
 `/library/authors/`. Every facet link opens `/library/books/` with an exact
 filter: `format`, `language`, `genre_id`, `category_id`, `author_id`, `decade`
 (`1990` for 1990–1999) or `has_cover` (`1`/`0`). The global counts, the total
-and the language shelves are cached for five minutes; "Recently added" and
-"Recently identified" are live. Everything works without JavaScript.
+and the language shelves are cached for five minutes; "Recently added" is
+live. Everything works without JavaScript.
 
 ### Cover thumbnails
 
