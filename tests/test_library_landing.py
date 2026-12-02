@@ -351,24 +351,128 @@ def test_author_index_walks_every_author_with_books_in_name_order() -> None:
     ]
 
 
+def _author_names(payload: dict[str, Any]) -> list[str]:
+    return [item["name"] for item in payload["items"]]
+
+
+def _with_book(*names: str) -> None:
+    for name in names:
+        Book.objects.create(title=f"Book by {name}").authors.add(
+            Author.objects.create(full_name=name)
+        )
+
+
+def _walk(client: Client, **params: Any) -> list[str]:
+    names: list[str] = []
+    payload = _author_page(client, **params)
+    while True:
+        names += _author_names(payload)
+        if not payload["next_cursor"]:
+            return names
+        payload = _author_page(client, **params, cursor=payload["next_cursor"])
+
+
 @pytest.mark.django_db
-def test_author_index_letter_jump_and_cursor_tampering() -> None:
-    for name in ("Anna Alpha", "Berta Beta", "Moritz Mu", "Nina Nu", "Zora Zeta"):
-        Book.objects.create(title=name).authors.add(Author.objects.create(full_name=name))
+def test_author_index_letter_filters_and_cursor_tampering() -> None:
+    _with_book("Anna Alpha", "Berta Beta", "Moritz Mu", "Mia Muller", "Max Mustermann")
+    _with_book("Nina Nu", "Zora Zeta")
     client, _profile = _client()
 
-    jumped = _author_page(client, letter="m", page_size=2)
-    assert [item["name"] for item in jumped["items"]] == ["Moritz Mu", "Nina Nu"]
-    assert jumped["previous_cursor"] and jumped["next_cursor"]
-    before = _author_page(client, cursor=jumped["previous_cursor"], page_size=2)
-    assert [item["name"] for item in before["items"]] == ["Anna Alpha", "Berta Beta"]
+    first = _author_page(client, letter="m", page_size=2)
+    assert _author_names(first) == ["Moritz Mu", "Mia Muller"]
+    assert first["previous_cursor"] is None and first["next_cursor"]
+    last = _author_page(client, letter="M", page_size=2, cursor=first["next_cursor"])
+    # The last page of M stays inside M: no "Nina Nu", and no next page.
+    assert _author_names(last) == ["Max Mustermann"]
+    assert last["next_cursor"] is None
+    back = _author_page(client, letter="M", page_size=2, cursor=last["previous_cursor"])
+    assert _author_names(back) == ["Moritz Mu", "Mia Muller"]
 
-    token = jumped["next_cursor"]
+    token = first["next_cursor"]
     tampered = token[:-1] + ("A" if token[-1] != "A" else "B")
     assert client.get("/library/authors/", {"cursor": tampered}).status_code == 400
     # A browse cursor is not an author cursor.
     browse_cursor = search.Cursor("title", "x", 1).encode()
     assert client.get("/library/authors/", {"cursor": browse_cursor}).status_code == 400
+
+
+@pytest.mark.django_db
+def test_author_index_sorts_by_surname_ignoring_case_and_accents() -> None:
+    _with_book(
+        "Zygmunt Bauman",
+        "c.s. forester",
+        "john saul",
+        "Åke Edwardson",
+        "Émile Zola",
+        "Örjan Persson",
+        "Ḥāmid ʿAbd-aṣ-Ṣamad",
+        "[Anonymus AC03112479]",
+        "Фёдор Достоевский",
+        "Ada Lovelace",
+        "Lovelace, Ada",
+        "Ludwig van Beethoven",
+        "von Kieseritzky",
+        "Martin Luther King, Jr.",
+    )
+    client, _profile = _client()
+
+    everyone = _walk(client, page_size=4)
+    latin = [name for name in everyone if name not in ("[Anonymus AC03112479]",)]
+    latin.remove("Фёдор Достоевский")
+    assert latin == [
+        "Ḥāmid ʿAbd-aṣ-Ṣamad",
+        "Zygmunt Bauman",
+        "Åke Edwardson",
+        "c.s. forester",
+        "Martin Luther King, Jr.",
+        "Ada Lovelace",
+        "Lovelace, Ada",
+        "Örjan Persson",
+        "john saul",
+        "Ludwig van Beethoven",
+        "von Kieseritzky",
+        "Émile Zola",
+    ]
+    assert len(everyone) == 14
+
+    assert _walk(client, letter="E") == ["Åke Edwardson"]
+    assert _walk(client, letter="Z") == ["Émile Zola"]
+    assert _walk(client, letter="F") == ["c.s. forester"]
+    assert _walk(client, letter="L") == ["Ada Lovelace", "Lovelace, Ada"]
+    assert _walk(client, letter="V") == ["Ludwig van Beethoven", "von Kieseritzky"]
+    assert set(_walk(client, letter="#")) == {"[Anonymus AC03112479]", "Фёдор Достоевский"}
+
+    payload = _author_page(client, letter="L")
+    assert [item["display_name"] for item in payload["items"]] == [
+        "Lovelace, Ada",
+        "Lovelace, Ada",
+    ]
+    assert payload["items"][0]["sort_name"] == "lovelace ada"
+
+
+@pytest.mark.django_db
+def test_author_index_search_matches_every_token_in_any_order() -> None:
+    _with_book("Ada Lovelace", "Lovelace, Ada", "Ada Palmer", "Émile Zola", "Linda Lovelace")
+    client, _profile = _client()
+
+    assert _walk(client, q="ada lovelace") == ["Ada Lovelace", "Lovelace, Ada"]
+    assert _walk(client, q="LOVELACE  ada") == ["Ada Lovelace", "Lovelace, Ada"]
+    assert _walk(client, q="lovelace") == ["Ada Lovelace", "Lovelace, Ada", "Linda Lovelace"]
+    assert _walk(client, q="emile") == ["Émile Zola"]
+    assert _walk(client, q="ÉMILE zola") == ["Émile Zola"]
+    assert _walk(client, q="lovelace", page_size=1) == [
+        "Ada Lovelace",
+        "Lovelace, Ada",
+        "Linda Lovelace",
+    ]
+    assert _walk(client, q="nobody") == []
+
+    page = client.get("/library/authors/", {"view": "html", "q": "lovelace", "page_size": "1"})
+    html = page.content.decode()
+    assert 'value="lovelace"' in html
+    next_href = re.search(r'href="([^"]+)" rel="next"', html)
+    assert next_href is not None
+    assert parse_qs(urlparse(unescape(next_href.group(1))).query)["q"] == ["lovelace"]
 
 
 @pytest.mark.django_db
@@ -379,9 +483,11 @@ def test_author_index_html_links_to_filtered_book_list() -> None:
     page = client.get("/library/authors/", {"view": "html", "letter": "B"}).content.decode()
 
     assert f'href="/library/books/?view=html&amp;author_id={data["bob"].pk}"' in page
-    assert "Ada Lovelace" not in page  # before the letter
+    assert ">Byte, Bob</a>" in page  # listed by surname
+    assert "Lovelace" not in page  # another letter
     assert "Orphan Author" not in page
     assert 'aria-current="true">B</a>' in page
+    assert 'href="?view=html&amp;letter=%23"' in page
 
 
 @pytest.mark.django_db

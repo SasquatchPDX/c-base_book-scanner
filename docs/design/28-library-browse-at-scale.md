@@ -193,6 +193,16 @@ becomes the landing page. It has these parts:
    are *lists of entities*, each linking to a filtered book list. They are not
    a list of every book.
 
+   The author index (#257) files authors by surname, case- and
+   accent-insensitively: `Author.sort_name` stores a folded "surname given
+   names" key (rules in `core/author_sort.py`: "Last, First" as written,
+   otherwise the last word plus lowercase particles such as `van`), and
+   `Author.sort_letter` its letter (`A`-`Z`, or `#` for digits, symbols and
+   non-Latin scripts). Pages are keyset-paginated on `(sort_name, id)`; a
+   letter is a filter on `sort_letter`, and the page has a name search in which
+   every token must match. Names are listed as "Surname, Given"; the stored
+   name is never changed.
+
 "All books" stays available as the result list with no query, sorted by
 newest. It is something a member chooses, not the landing view.
 

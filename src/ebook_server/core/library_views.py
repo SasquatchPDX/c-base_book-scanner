@@ -27,6 +27,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from ebook_server.jobs import interactive_queue_position
 
 from . import (
+    author_sort,
     book_deletion,
     combine,
     conversion,
@@ -267,24 +268,32 @@ def _cover_image_payload(book: Book) -> dict[str, Any] | None:
     }
 
 
-AUTHOR_INDEX_LETTERS: Final = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+AUTHOR_INDEX_LETTERS: Final = author_sort.INDEX_LETTERS
 AUTHOR_INDEX_PAGE_SIZE: Final = 60
+AUTHOR_SEARCH_MAX_LENGTH: Final = 200
 
 
 @require_GET
 @active_member_required
 def library_authors(request: HttpRequest) -> HttpResponseBase:
-    """Author A-Z index (#28 Q1): authors with books, keyset-paginated by name."""
+    """Author A-Z index (#28 Q1, #257): authors with books, by surname, keyset-paginated.
+
+    `letter` ("A"-"Z" or "#") lists only the authors filed under it; `q` searches
+    names (every token must match, case- and accent-insensitively). Both stay in the
+    previous/next links.
+    """
     profile = _active_library_profile(request)
     if profile is None:
         return HttpResponseForbidden()
     letter = request.GET.get("letter", "").strip()[:1].upper()
-    if letter and letter not in AUTHOR_INDEX_LETTERS:
+    if letter not in AUTHOR_INDEX_LETTERS:
         letter = ""
+    query = " ".join(request.GET.get("q", "").split())[:AUTHOR_SEARCH_MAX_LENGTH]
     page_size = min(_as_positive_int(request.GET.get("page_size"), AUTHOR_INDEX_PAGE_SIZE), 200)
     try:
         page = search.author_index_page(
             letter=letter,
+            query=query,
             cursor=request.GET.get("cursor", "").strip(),
             page_size=page_size,
         )
@@ -297,6 +306,10 @@ def library_authors(request: HttpRequest) -> HttpResponseBase:
         params = {"cursor": cursor}
         if _wants_html(request):
             params["view"] = "html"
+        if letter:
+            params["letter"] = letter
+        if query:
+            params["q"] = query
         if "page_size" in request.GET:
             params["page_size"] = str(page_size)
         return f"?{urlencode(params)}"
@@ -309,6 +322,7 @@ def library_authors(request: HttpRequest) -> HttpResponseBase:
                 "authors": page.authors,
                 "letter": letter,
                 "letters": AUTHOR_INDEX_LETTERS,
+                "query": query,
                 "next_url": page_url(page.next_cursor),
                 "previous_url": page_url(page.previous_cursor),
             },
@@ -316,7 +330,13 @@ def library_authors(request: HttpRequest) -> HttpResponseBase:
     return JsonResponse(
         {
             "items": [
-                {"id": entry.id, "name": entry.name, "book_count": entry.book_count}
+                {
+                    "id": entry.id,
+                    "name": entry.name,
+                    "display_name": entry.display_name,
+                    "sort_name": entry.sort_name,
+                    "book_count": entry.book_count,
+                }
                 for entry in page.authors
             ],
             "next_cursor": page.next_cursor,

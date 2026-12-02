@@ -335,7 +335,17 @@ def test_postgres_landing_page_and_author_index() -> None:
 
     authors = client.get("/library/authors/", {"letter": "Z", "page_size": "3"}).json()
     assert [item["name"] for item in authors["items"]] == ["Zed 1", "Zed 3", "Zed 5"]
-    assert authors["previous_cursor"] and authors["next_cursor"]
+    # The letter is a filter (#257): the first page of Z has no previous page, and the
+    # last one ends inside Z.
+    assert authors["previous_cursor"] is None and authors["next_cursor"]
+    rest = client.get(
+        "/library/authors/",
+        {"letter": "Z", "page_size": "3", "cursor": authors["next_cursor"]},
+    ).json()
+    assert [item["name"] for item in rest["items"]] == ["Zed 7"]
+    assert rest["next_cursor"] is None and rest["previous_cursor"]
+    found = client.get("/library/authors/", {"q": "ABE 2"}).json()
+    assert [item["name"] for item in found["items"]] == ["Abe 2"]
 
 
 @pytest.mark.django_db(transaction=True)
