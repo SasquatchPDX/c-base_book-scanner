@@ -164,11 +164,18 @@ def test_landing_page_is_search_first_with_shelves_facets_and_author_index() -> 
     assert 'role="search"' in page
     assert 'name="q"' in page and 'action="/library/books/"' in page
     assert "Recently added" in page
-    # Newest first; the newest book leads the shelf.
+    # Newest first, and only books with a front cover (Gears, Charming Dances,
+    # Analytical Engines); the newer books without a cover are left out.
     recent = page.split('id="shelf-recently-added"', 1)[1].split("</section>", 1)[0]
-    assert recent.index("Isolated") < recent.index("Hello Machines") < recent.index("Analytical")
-    # "New in <language>" skips the most common language (en: 4 books).
-    assert "New in DE" in page and "New in FR" in page and "New in EN" not in page
+    assert recent.index("Gears") < recent.index("Charming Dances") < recent.index("Analytical")
+    assert "Isolated" not in recent and "Hello Machines" not in recent
+    # "New in <language>" skips the most common language (en: 4 books) and, like
+    # "Recently added", lists only books with a cover: no French book has one, so
+    # that shelf stays empty and is hidden.
+    assert "New in DE" in page and "New in FR" not in page and "New in EN" not in page
+    german = page.split('id="shelf-new-in-de"', 1)[1].split("</section>", 1)[0]
+    assert german.index("Gears") < german.index("Charming Dances")
+    assert "Elfen und Bytes" not in german
     assert "Authors A–Z" in page and "/library/authors/?view=html&amp;letter=M" in page
 
     hrefs = _facet_hrefs(page)

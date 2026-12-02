@@ -1485,16 +1485,19 @@ def total_books() -> int:
     return int(total)
 
 
-def newest_book_ids(*, limit: int, language: str = "") -> list[int]:
+def newest_book_ids(*, limit: int, language: str = "", with_cover: bool = False) -> list[int]:
     """Ids of the newest books ("Recently added", "New in <language>"), one query.
 
     "Recently added" means the Book was created recently, not that a variant was
-    added (#28 Q4). Both paths walk a `created_at` index backwards.
+    added (#28 Q4). Both paths walk a `created_at` index backwards. `with_cover`
+    keeps only books that have a front cover (the landing shelf is a row of covers).
     """
     if connection.vendor == "postgresql" and search_index_ready():
         documents = BookSearchDocument.objects.all()
         if language:
             documents = documents.filter(language=fold(language))
+        if with_cover:
+            documents = documents.filter(has_cover=True)
         return list(
             documents.order_by("-book_created_at", "-book_id").values_list("book_id", flat=True)[
                 :limit
@@ -1503,6 +1506,8 @@ def newest_book_ids(*, limit: int, language: str = "") -> list[int]:
     books = library_visibility.visible_books()
     if language:
         books = books.filter(language__iexact=language)
+    if with_cover:
+        books = books.filter(front_cover__isnull=False)
     return list(books.order_by("-created_at", "-id").values_list("id", flat=True)[:limit])
 
 
