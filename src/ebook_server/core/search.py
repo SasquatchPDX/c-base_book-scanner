@@ -28,7 +28,6 @@ import hashlib
 import json
 import re
 import threading
-import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime
@@ -54,7 +53,7 @@ from django.db.models import (
 from django.db.models.functions import Coalesce, Greatest
 from django.db.models.signals import m2m_changed, post_delete, post_save, pre_delete
 
-from . import genres, library_visibility
+from . import author_sort, genres, library_visibility
 from .models import (
     Author,
     Book,
@@ -68,6 +67,7 @@ from .models import (
     Identifier,
     ScanJob,
 )
+from .text_fold import fold as fold  # re-exported: `search.fold` is the public name
 
 logger = structlog.get_logger(__name__)
 
@@ -102,22 +102,6 @@ _TOKEN = re.compile(r"[^\W_]+")
 
 
 # --------------------------------------------------------------------------- text
-
-
-def fold(text: str | None) -> str:
-    """Accent-, case- and whitespace-fold text the same way for documents and queries.
-
-    Folding happens in Python, not with the `unaccent` extension, so the stored
-    columns, the query text and any future external engine see exactly the same
-    normalisation ("Straße" and "Strasse", "Émile" and "emile" are equal).
-    """
-    if not text:
-        return ""
-    if text.isascii():  # the common case, and much faster
-        return " ".join(text.lower().split())
-    decomposed = unicodedata.normalize("NFKD", text)
-    stripped = "".join(char for char in decomposed if not unicodedata.combining(char))
-    return " ".join(stripped.casefold().split())
 
 
 def _compact_identifier(value: str) -> str:
@@ -1546,6 +1530,12 @@ class AuthorEntry:
     id: int
     name: str
     book_count: int
+    sort_name: str = ""
+
+    @property
+    def display_name(self) -> str:
+        """ "Surname, Given" as the index lists it; `name` stays as stored (#257)."""
+        return author_sort.split_name(self.name).display
 
 
 @dataclass
@@ -1556,29 +1546,38 @@ class AuthorIndexPage:
 
 
 def author_index_page(
-    *, letter: str = "", cursor: str = "", page_size: int = 50
+    *, letter: str = "", query: str = "", cursor: str = "", page_size: int = 50
 ) -> AuthorIndexPage:
     """One page of the author A-Z index: authors with at least one book.
 
-    Keyset-paginated on `(full_name, id)` (the unique `full_name` index), so any
-    page costs the same. `letter` jumps to the first name at or after it; it is
-    turned into a cursor, so "previous" works from there too. Raises
-    `InvalidCursorError` for a tampered cursor.
+    Keyset-paginated on `(sort_name, id)` (#257): the folded "surname given names"
+    key, so the order ignores case and accents and files authors by surname. Every
+    page costs the same, also within a letter, which is a filter on the stored
+    `sort_letter` ("A"-"Z" or "#"), served by the `(sort_letter, sort_name, id)`
+    index. `query` keeps the authors whose sort key contains every token of it, in
+    any order. Raises `InvalidCursorError` for a tampered cursor.
     """
-    if not cursor and letter:
-        cursor = Cursor(AUTHOR_INDEX_SORT, letter[:1].upper(), 0).encode()
     authors = Author.objects.filter(
         Exists(Book.authors.through.objects.filter(author_id=OuterRef("pk")))
     )
+    if letter:
+        authors = authors.filter(sort_letter=letter)
+    for token in author_sort.search_tokens(query):
+        authors = authors.filter(sort_name__contains=token)
     ids, next_cursor, previous_cursor = _keyset_page(
         authors,
         request=SearchRequest(cursor=cursor, page_size=page_size),
         sort=AUTHOR_INDEX_SORT,
-        key_field="full_name",
+        key_field="sort_name",
         id_field="id",
         descending=False,
     )
-    names = dict(Author.objects.filter(pk__in=ids).values_list("pk", "full_name"))
+    rows = {
+        pk: (name, sort_name)
+        for pk, name, sort_name in Author.objects.filter(pk__in=ids).values_list(
+            "pk", "full_name", "sort_name"
+        )
+    }
     counts = dict(
         Book.authors.through.objects.filter(author_id__in=ids)
         .values_list("author_id")
@@ -1587,9 +1586,14 @@ def author_index_page(
     )
     return AuthorIndexPage(
         authors=[
-            AuthorEntry(id=pk, name=names[pk], book_count=counts.get(pk, 0))
+            AuthorEntry(
+                id=pk,
+                name=rows[pk][0],
+                book_count=counts.get(pk, 0),
+                sort_name=rows[pk][1],
+            )
             for pk in ids
-            if pk in names
+            if pk in rows
         ],
         next_cursor=next_cursor,
         previous_cursor=previous_cursor,

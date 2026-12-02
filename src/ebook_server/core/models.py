@@ -21,6 +21,7 @@ from django.db.models.fields.json import KT
 from django.db.models.functions import Lower
 from django.utils.timezone import now
 
+from . import author_sort
 from .scan_job_ids import MAX_SCAN_JOB_ID_LENGTH, new_scan_job_id
 
 
@@ -126,14 +127,38 @@ class Author(models.Model):
     """Canonical author entity separated from free-form uploader metadata."""
 
     full_name = models.CharField(max_length=255, unique=True)
+    # Folded "surname given names" key of the A-Z index and its letter (#257), derived
+    # from `full_name` on every save; see `author_sort`.
+    sort_name = models.CharField(
+        max_length=author_sort.SORT_NAME_MAX_LENGTH, default="", editable=False
+    )
+    sort_letter = models.CharField(max_length=1, default="#", editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     class Meta:
         ordering: ClassVar[list[str]] = ["full_name"]
+        indexes: ClassVar[list[models.Index]] = [
+            models.Index(fields=["sort_name", "id"], name="core_author_sort_idx"),
+            models.Index(
+                fields=["sort_letter", "sort_name", "id"], name="core_author_letter_sort_idx"
+            ),
+        ]
 
     def __str__(self) -> str:
         return self.full_name
+
+    def refresh_sort_name(self) -> None:
+        """Derive `sort_name`/`sort_letter` from `full_name` (also for `bulk_create`)."""
+        self.sort_name = author_sort.author_sort_name(self.full_name)
+        self.sort_letter = author_sort.index_letter(self.sort_name)
+
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.refresh_sort_name()
+        update_fields = kwargs.get("update_fields")
+        if update_fields is not None and "full_name" in update_fields:
+            kwargs["update_fields"] = {*update_fields, "sort_name", "sort_letter"}
+        super().save(*args, **kwargs)
 
 
 class Category(models.Model):
