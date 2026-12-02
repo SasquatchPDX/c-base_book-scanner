@@ -87,13 +87,12 @@ def library_home(request: HttpRequest) -> HttpResponseBase:
 SHELF_SIZE: Final = 12
 # Facets of the landing page sidebar, in display order, with their headings.
 LANDING_FACETS: Final[tuple[tuple[str, str], ...]] = (
-    ("format", "Format"),
-    ("language", "Language"),
     ("genre", "Genre"),
-    ("category", "Category"),
     ("author", "Author"),
+    ("language", "Language"),
     ("decade", "Decade"),
     ("has_cover", "Cover"),
+    ("format", "Format"),
 )
 LANDING_FACET_ITEMS: Final = 8
 # Query parameter each facet's links set on `/library/books/`.

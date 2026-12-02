@@ -178,7 +178,8 @@ def test_landing_page_is_search_first_with_shelves_facets_and_author_index() -> 
     hrefs = _facet_hrefs(page)
     assert parse_qs(hrefs["EPUB"]) == {"view": ["html"], "format": ["epub"]}
     assert parse_qs(hrefs["Fantasy"])["genre_id"] == [str(data["fantasy"].pk)]
-    assert parse_qs(hrefs["Computing"])["category_id"] == [str(data["computing"].pk)]
+    # Categories are not offered in the landing sidebar.
+    assert "Computing" not in hrefs
     assert parse_qs(hrefs["Bob Byte"])["author_id"] == [str(data["bob"].pk)]
     assert parse_qs(hrefs["1990s"])["decade"] == ["1990"]
     assert parse_qs(hrefs["With cover"])["has_cover"] == ["1"]
