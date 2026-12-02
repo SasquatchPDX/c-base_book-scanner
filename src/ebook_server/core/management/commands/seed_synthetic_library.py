@@ -75,13 +75,14 @@ class Command(BaseCommand):
         categories = [Category.objects.get_or_create(name=f"Category {i}")[0] for i in range(40)]
         offset = Author.objects.count()
         author_count = max(total // 4, 1)
+        new_authors = [
+            Author(full_name=f"{rng.choice(FIRST)} {rng.choice(LAST)} {offset + i}")
+            for i in range(author_count)
+        ]
+        for author in new_authors:
+            author.refresh_sort_name()  # bulk_create skips save()
         Author.objects.bulk_create(
-            [
-                Author(
-                    full_name=f"{rng.choice(FIRST)} {rng.choice(LAST)} {offset + i}",
-                )
-                for i in range(author_count)
-            ],
+            new_authors,
             batch_size=BATCH,
             ignore_conflicts=True,
         )

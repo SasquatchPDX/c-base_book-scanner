@@ -7,17 +7,26 @@
       <h1>Authors A–Z</h1>
     </div>
   </div>
-  <nav aria-label="Authors by first letter" class="letter-nav">
-    {% for item in letters %}<a href="?view=html&amp;letter={{ item }}"{% if item == letter %} aria-current="true"{% endif %}>{{ item }}</a>{% endfor %}
+  <form class="hero-search author-search" method="get" role="search">
+    <input type="hidden" name="view" value="html">
+    <label for="author-search">Find an author</label>
+    <div class="input-row">
+      <input id="author-search" name="q" type="search" autocomplete="off" value="{{ query }}" maxlength="200" placeholder="Surname or full name">
+      <button type="submit">Search</button>
+    </div>
+  </form>
+  <nav aria-label="Authors by surname initial" class="letter-nav">
+    {% for item in letters %}<a href="?view=html&amp;letter={{ item|urlencode:'' }}"{% if item == letter %} aria-current="true"{% endif %}{% if item == "#" %} aria-label="Other: digits, symbols and non-Latin scripts"{% endif %}>{{ item }}</a>{% endfor %}
   </nav>
+  {% if query %}<p class="muted">Authors matching “{{ query }}” · <a href="?view=html">All authors</a></p>{% endif %}
   {% if authors %}
     <ul class="author-list">
       {% for author in authors %}
-        <li><a href="{% url 'library-books' %}?view=html&amp;author_id={{ author.id }}">{{ author.name }}</a> <span class="facet-count" aria-label="{{ author.book_count }} book{{ author.book_count|pluralize }}">{{ author.book_count }}</span></li>
+        <li><a href="{% url 'library-books' %}?view=html&amp;author_id={{ author.id }}"{% if author.display_name != author.name %} title="{{ author.name }}"{% endif %}>{{ author.display_name }}</a> <span class="facet-count" aria-label="{{ author.book_count }} book{{ author.book_count|pluralize }}">{{ author.book_count }}</span></li>
       {% endfor %}
     </ul>
   {% else %}
-    <p class="empty-state">No authors {% if letter %}from {{ letter }} on{% else %}yet{% endif %}.</p>
+    <p class="empty-state">{% if query %}No authors match “{{ query }}”{% if letter %} under {{ letter }}{% endif %}.{% elif letter %}No authors under {{ letter }}.{% else %}No authors yet.{% endif %}</p>
   {% endif %}
   {% if previous_url or next_url %}
     <nav class="pagination" aria-label="Pagination">

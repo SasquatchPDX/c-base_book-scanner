@@ -25,7 +25,7 @@ from isbnlib import is_isbn10, is_isbn13, to_isbn13
 from rapidfuzz.fuzz import ratio, token_set_ratio, token_sort_ratio
 from rapidfuzz.utils import default_process
 
-from . import provider_runtime
+from . import author_sort, provider_runtime
 from .languages import normalize_language, normalize_languages
 from .rate_limit import RateLimitWaitExceeded, throttle_provider
 
@@ -520,14 +520,11 @@ _CAPITALISED_TOKEN = re.compile(r"^[A-ZÀ-ÖØ-Þ][A-Za-zÀ-ÖØ-öø-ÿ'’\-]*
 # An inner capital after a lowercase letter, except in "McNab", "MacDonald", "DeWitt",
 # "LeGuin", "VanDyke", "O'Brien"-style surnames.
 _CAMEL_CASE_WORD = re.compile(r"^(?!Mc|Mac|De|Di|Da|La|Le|Van|Von).*[a-z][A-Z]")
-# Lowercase particles inside a name: "Ludwig van Beethoven", "Gabriel de la Cruz".
-_NAME_PARTICLES = frozenset(
-    {"von", "van", "de", "da", "di", "du", "la", "le", "del", "della", "zu", "y", "ter", "ten"},
-)
-# "der"/"den" count as particles only straight after von/van/de ("Johannes van der Waals");
-# anywhere else they are far more likely German title words ("Insel der Freibeuter").
-_COMPOUND_PARTICLES = frozenset({"der", "den"})
-_COMPOUND_PARTICLE_LEADS = frozenset({"von", "van", "de"})
+# Lowercase particles inside a name ("Ludwig van Beethoven"); one list, shared with the
+# author index sort key (#257).
+_NAME_PARTICLES = author_sort.NAME_PARTICLES
+_COMPOUND_PARTICLES = author_sort.COMPOUND_PARTICLES
+_COMPOUND_PARTICLE_LEADS = author_sort.COMPOUND_PARTICLE_LEADS
 # Words that (almost) never occur in a person's name but are common in titles.
 _NOT_NAME_WORDS = frozenset(
     {
