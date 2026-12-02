@@ -149,3 +149,7 @@ pre,.editor-message{background:var(--surface-2);color:var(--ink)}
 
 /* Book detail: separate the stacked sections (files, convert, provenance ...). */
 .detail-layout section{margin-top:2rem}
+
+/* Footer: centred within the page content width. */
+footer{padding:20px 0;text-align:center}
+.footer-inner{width:min(1180px,calc(100% - 32px));margin:0 auto;font-size:.85rem}
