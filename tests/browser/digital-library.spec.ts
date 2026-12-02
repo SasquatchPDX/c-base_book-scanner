@@ -90,6 +90,9 @@ test("a member completes digital intake, review, search, download, and conversio
     await reader.getByRole("button", { name: "Read the book" }).click();
     await expect(reader.getByRole("tab", { name: /EPUB/ })).toHaveAttribute("aria-selected", "true");
     await expect(reader.locator("iframe")).toHaveAttribute("sandbox", "");
+    // The fixture opens with its cover page; the title page follows it.
+    await expect(reader.frameLocator("iframe").locator("img")).toBeVisible();
+    await reader.getByRole("button", { name: "Next" }).click();
     await expect(reader.frameLocator("iframe").locator("body")).toContainText(
       "Browser Digital Library",
     );
