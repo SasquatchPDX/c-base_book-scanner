@@ -158,3 +158,6 @@ footer{padding:20px 0;text-align:center}
 .site-body{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
 .site-body>.page-shell{flex:1 0 auto}
 .site-body>footer{flex-shrink:0}
+
+/* Stat tiles (points, counts) use the interface font, not the old Georgia serif. */
+.stats strong{font-family:inherit}
