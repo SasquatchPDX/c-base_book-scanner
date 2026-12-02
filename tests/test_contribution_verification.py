@@ -162,6 +162,7 @@ def test_outcomes_before_the_first_award_are_not_owed() -> None:
     task, _ = _resolved_review()
     ContributionEvent.objects.all().delete()
     assert verification.verify().differences == []  # no ledger yet: nothing to compare
+    assert task.decided_at is not None
     report = verification.verify(since=task.decided_at - timedelta(minutes=1))
     assert _categories(report) == [verification.MISSING_REVIEW_AWARD]
 
