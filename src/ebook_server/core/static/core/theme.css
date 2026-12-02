@@ -146,3 +146,6 @@ pre,.editor-message{background:var(--surface-2);color:var(--ink)}
   justify-content: start;
   min-height: 2.5rem;
 }
+
+/* Book detail: separate the stacked sections (files, convert, provenance ...). */
+.detail-layout section{margin-top:2rem}
