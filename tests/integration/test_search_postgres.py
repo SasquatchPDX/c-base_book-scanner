@@ -309,7 +309,7 @@ def test_postgres_landing_page_and_author_index() -> None:
             language=("de", "en", "fr")[index % 3],
             formats=("epub",),
         )
-        if index >= 4:  # the landing shelves list only books with a front cover
+        if index >= 4:  # the landing shelves list books with a front cover first
             cover = CoverImage.objects.create(
                 book=book,
                 position=CoverImage.CoverPosition.FRONT,
@@ -330,7 +330,10 @@ def test_postgres_landing_page_and_author_index() -> None:
         page = client.get("/library/", headers={"Accept": "text/html"}).content.decode()
     assert len(queries) <= 10
     assert "Recently added" in page and "Landing 7" in page
-    assert "Landing 3" not in page  # no cover: not on any shelf
+    recent = page.split('id="shelf-recently-added"', 1)[1].split("</section>", 1)[0]
+    # Covered books first (7..4), then the newest without a cover (3..0) (#267).
+    positions = [recent.index(f"Landing {index}") for index in (7, 6, 5, 4, 3, 2, 1, 0)]
+    assert positions == sorted(positions)
     assert "format=epub" in page
 
     authors = client.get("/library/authors/", {"letter": "Z", "page_size": "3"}).json()

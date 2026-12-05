@@ -164,18 +164,31 @@ def test_landing_page_is_search_first_with_shelves_facets_and_author_index() -> 
     assert 'role="search"' in page
     assert 'name="q"' in page and 'action="/library/books/"' in page
     assert "Recently added" in page
-    # Newest first, and only books with a front cover (Gears, Charming Dances,
-    # Analytical Engines); the newer books without a cover are left out.
+    # Books with a front cover first, newest first (Gears, Charming Dances,
+    # Analytical Engines); the newest books without a cover fill the rest (#267).
     recent = page.split('id="shelf-recently-added"', 1)[1].split("</section>", 1)[0]
-    assert recent.index("Gears") < recent.index("Charming Dances") < recent.index("Analytical")
-    assert "Isolated" not in recent and "Hello Machines" not in recent
-    # "New in <language>" skips the most common language (en: 4 books) and, like
-    # "Recently added", lists only books with a cover: no French book has one, so
-    # that shelf stays empty and is hidden.
-    assert "New in DE" in page and "New in FR" not in page and "New in EN" not in page
+    order = [
+        "Gears",
+        "Charming Dances",
+        "Analytical",
+        "Isolated",
+        "Hello Machines",
+        "Fables",
+        "Elfen und Bytes",
+        "Dragons of Code",
+        "Bits and Bytes",
+    ]
+    assert [recent.index(title) for title in order] == sorted(
+        recent.index(title) for title in order
+    )
+    # "New in <language>" skips the most common language (en: 4 books). No French
+    # book has a cover, so that shelf shows the French books with placeholders.
+    assert "New in DE" in page and "New in FR" in page and "New in EN" not in page
     german = page.split('id="shelf-new-in-de"', 1)[1].split("</section>", 1)[0]
-    assert german.index("Gears") < german.index("Charming Dances")
-    assert "Elfen und Bytes" not in german
+    assert german.index("Gears") < german.index("Charming Dances") < german.index("Elfen")
+    french = page.split('id="shelf-new-in-fr"', 1)[1].split("</section>", 1)[0]
+    assert french.index("Hello Machines") < french.index("Fables")
+    assert "cover-placeholder" in french
     assert "Authors A–Z" in page and "/library/authors/?view=html&amp;letter=M" in page
 
     hrefs = _facet_hrefs(page)
@@ -293,6 +306,38 @@ def test_empty_library_landing_hides_facets_and_invites_uploads() -> None:
 
     assert "The collection is empty" in page
     assert "facet-sidebar" not in page
+
+
+@pytest.mark.django_db
+def test_library_without_any_cover_still_shows_its_books_on_the_shelves() -> None:
+    """#267: covers missing or still being extracted never empty the start page."""
+    for index in range(3):
+        Book.objects.create(title=f"Coverless {index}", language="en")
+    client, _profile = _client()
+
+    page = client.get("/library/", headers=HTML).content.decode()
+
+    assert "The collection is empty" not in page
+    recent = page.split('id="shelf-recently-added"', 1)[1].split("</section>", 1)[0]
+    assert all(f"Coverless {index}" in recent for index in range(3))
+    assert recent.count("cover-placeholder") == 3
+
+
+@pytest.mark.django_db
+def test_covers_first_fills_a_shelf_up_to_its_size() -> None:
+    now = timezone.now()
+    created = []
+    for index in range(5):
+        book = Book.objects.create(title=f"Book {index}")
+        Book.objects.filter(pk=book.pk).update(created_at=now - timedelta(hours=10 - index))
+        created.append(book)
+    _cover(created[0])
+    _cover(created[2])
+
+    ids = search.newest_book_ids(limit=4, covers_first=True)
+
+    assert ids == [created[2].pk, created[0].pk, created[4].pk, created[3].pk]
+    assert search.newest_book_ids(limit=4) == [book.pk for book in reversed(created)][:4]
 
 
 @pytest.mark.django_db

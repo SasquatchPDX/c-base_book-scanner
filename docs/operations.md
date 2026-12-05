@@ -2082,7 +2082,11 @@ and an author A–Z index at
 filter: `format`, `language`, `genre_id`, `category_id`, `author_id`, `decade`
 (`1990` for 1990–1999) or `has_cover` (`1`/`0`). The global counts, the total
 and the language shelves are cached for five minutes; "Recently added" is
-live. Everything works without JavaScript.
+live. Each shelf lists the newest books with a front cover first and fills its
+remaining places with the newest books without one (shown with a letter
+placeholder), so missing or not-yet-extracted covers never empty the start page.
+"The collection is empty" appears only when the library has no books. Everything
+works without JavaScript.
 
 ### Cover thumbnails
 

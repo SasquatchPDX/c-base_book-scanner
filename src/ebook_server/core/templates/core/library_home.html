@@ -37,9 +37,9 @@
             {% endfor %}
           </ul>
         </section>
-      {% empty %}
+      {% empty %}{% if not book_count %}
         <p class="empty-state">The collection is empty. <a href="{% url 'imports-upload' %}">Upload the first book.</a></p>
-      {% endfor %}
+      {% endif %}{% endfor %}
       <section class="author-index-teaser" aria-labelledby="author-index-heading">
         <h2 id="author-index-heading">Authors A–Z</h2>
         <nav aria-label="Authors by first letter" class="letter-nav">

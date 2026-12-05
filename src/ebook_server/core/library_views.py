@@ -160,7 +160,7 @@ def _language_shelf_ids(
         (
             item.value,
             item.filter_key,
-            search.newest_book_ids(limit=SHELF_SIZE, language=item.value, with_cover=True),
+            search.newest_book_ids(limit=SHELF_SIZE, language=item.value, covers_first=True),
         )
         for item in languages[1:3]
     ]
@@ -185,7 +185,7 @@ def _library_landing_context() -> dict[str, Any]:
     five-minute cache; "Recently added" is live.
     """
     facets = search.global_facets([facet for facet, _heading in LANDING_FACETS])
-    recent_ids = search.newest_book_ids(limit=SHELF_SIZE, with_cover=True)
+    recent_ids = search.newest_book_ids(limit=SHELF_SIZE, covers_first=True)
     language_shelves = _language_shelf_ids(facets.get("language", []))
     books = _shelf_books(
         list(
