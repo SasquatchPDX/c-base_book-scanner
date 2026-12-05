@@ -24,6 +24,7 @@ from ebook_server.core.models import (
     BookGenre,
     BookSearchDocument,
     BookSearchFacet,
+    CoverImage,
     FileVariant,
     Genre,
     GenreAlias,
@@ -302,12 +303,24 @@ def test_postgres_exact_filters_and_author_sort_match_the_fallback() -> None:
 @pytest.mark.django_db(transaction=True)
 def test_postgres_landing_page_and_author_index() -> None:
     for index in range(8):
-        _book(
+        book = _book(
             f"Landing {index}",
             authors=(f"Zed {index}" if index % 2 else f"Abe {index}",),
             language=("de", "en", "fr")[index % 3],
             formats=("epub",),
         )
+        if index >= 4:  # the landing shelves list only books with a front cover
+            cover = CoverImage.objects.create(
+                book=book,
+                position=CoverImage.CoverPosition.FRONT,
+                storage_location=StorageLocation.objects.get(identifier="default"),
+                storage_identifier=f"pg/covers/{book.pk}.jpg",
+                mime_type="image/jpeg",
+                size_bytes=1,
+                sha256=f"{book.pk:064x}",
+            )
+            book.front_cover = cover
+            book.save(update_fields=["front_cover"])
     client = _client()
     client.get("/library/", headers={"Accept": "text/html"})  # fills the facet cache
 
@@ -317,6 +330,7 @@ def test_postgres_landing_page_and_author_index() -> None:
         page = client.get("/library/", headers={"Accept": "text/html"}).content.decode()
     assert len(queries) <= 10
     assert "Recently added" in page and "Landing 7" in page
+    assert "Landing 3" not in page  # no cover: not on any shelf
     assert "format=epub" in page
 
     authors = client.get("/library/authors/", {"letter": "Z", "page_size": "3"}).json()

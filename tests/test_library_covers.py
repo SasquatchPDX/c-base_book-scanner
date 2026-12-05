@@ -38,9 +38,13 @@ def test_browse_list_and_home_show_front_cover_or_placeholder(tmp_path: Path) ->
         assert f'src="{cover_url}"' in page, url
         assert 'alt="Front cover of Neuromancer"' in page, url
         assert 'loading="lazy"' in page, url
-        # The book without a cover keeps its letter placeholder.
-        assert "Zebra Without Cover" in page, url
         assert f"/library/books/{without_cover.id}/covers/front/" not in page, url
+        if url == "/library/":
+            # The landing shelves only list books that have a cover.
+            assert "Zebra Without Cover" not in page, url
+            continue
+        # The browse list keeps the letter placeholder for a book without a cover.
+        assert "Zebra Without Cover" in page, url
         assert 'aria-hidden="true">Z</div>' in page, url
 
     image = client.get(f"/library/books/{with_cover.id}/covers/front/")

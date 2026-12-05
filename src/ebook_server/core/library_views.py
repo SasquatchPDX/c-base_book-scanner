@@ -88,13 +88,12 @@ def library_home(request: HttpRequest) -> HttpResponseBase:
 SHELF_SIZE: Final = 12
 # Facets of the landing page sidebar, in display order, with their headings.
 LANDING_FACETS: Final[tuple[tuple[str, str], ...]] = (
-    ("format", "Format"),
-    ("language", "Language"),
     ("genre", "Genre"),
-    ("category", "Category"),
     ("author", "Author"),
+    ("language", "Language"),
     ("decade", "Decade"),
     ("has_cover", "Cover"),
+    ("format", "Format"),
 )
 LANDING_FACET_ITEMS: Final = 8
 # Query parameter each facet's links set on `/library/books/`.
@@ -158,7 +157,11 @@ def _language_shelf_ids(
     if cached is not None:
         return list(cached)
     shelves = [
-        (item.value, item.filter_key, search.newest_book_ids(limit=SHELF_SIZE, language=item.value))
+        (
+            item.value,
+            item.filter_key,
+            search.newest_book_ids(limit=SHELF_SIZE, language=item.value, with_cover=True),
+        )
         for item in languages[1:3]
     ]
     cache.set(search.LANGUAGE_SHELVES_CACHE_KEY, shelves, search.GLOBAL_CACHE_SECONDS)
@@ -179,18 +182,16 @@ def _library_landing_context() -> dict[str, Any]:
     """Search-first landing page (#28 Q1): search box, global facets, shelves, indexes.
 
     Global facet counts, the total and the language shelves come from a
-    five-minute cache; "Recently added" and "Recently identified" are live.
+    five-minute cache; "Recently added" is live.
     """
     facets = search.global_facets([facet for facet, _heading in LANDING_FACETS])
-    recent_ids = search.newest_book_ids(limit=SHELF_SIZE)
-    identified_ids = search.recently_identified_book_ids(limit=SHELF_SIZE)
+    recent_ids = search.newest_book_ids(limit=SHELF_SIZE, with_cover=True)
     language_shelves = _language_shelf_ids(facets.get("language", []))
     books = _shelf_books(
         list(
             dict.fromkeys(
                 [
                     *recent_ids,
-                    *identified_ids,
                     *(i for _l, _k, ids in language_shelves for i in ids),
                 ]
             )
@@ -206,12 +207,6 @@ def _library_landing_context() -> dict[str, Any]:
             "title": "Recently added",
             "books": cards(recent_ids),
             "see_all": urlencode({"view": "html", "sort": "-created_at"}),
-        },
-        {
-            "id": "recently-identified",
-            "title": "Recently identified",
-            "books": cards(identified_ids),
-            "see_all": None,
         },
     ]
     for value, key, ids in language_shelves:
