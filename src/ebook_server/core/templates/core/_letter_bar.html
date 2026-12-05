@@ -1,0 +1,6 @@
+{% comment %}Author index letter bar (#257, #261). Context: letter_rows (author_sort.LetterRow), letter (current, optional), label.{% endcomment %}
+<nav aria-label="{{ label }}" class="letter-bar">
+  {% for row in letter_rows %}
+    <div class="letter-nav"{% if not forloop.first %} role="group" aria-label="{{ row.label }}"{% endif %}{% if row.rtl %} dir="rtl"{% endif %}>{% for item in row.letters %}<a href="{% url 'library-authors' %}?view=html&amp;letter={{ item|urlencode:'' }}"{% if item == letter %} aria-current="true"{% endif %}{% if item == "#" %} aria-label="Other: digits, symbols and other scripts"{% endif %}>{{ item }}</a>{% endfor %}</div>
+  {% endfor %}
+</nav>

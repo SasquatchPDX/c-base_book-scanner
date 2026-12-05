@@ -333,6 +333,14 @@ def test_postgres_landing_page_and_author_index() -> None:
     found = client.get("/library/authors/", {"q": "ABE 2"}).json()
     assert [item["name"] for item in found["items"]] == ["Abe 2"]
 
+    # Non-Latin scripts get their own letters (#261); the letters present come from one
+    # loose index scan, whatever the database collation.
+    for name in ("Фёдор Достоевский", "Михаил Булгаков", "Νίκος Καζαντζάκης"):
+        _book(f"Book by {name}", authors=(name,), language="ru", formats=("epub",))
+    cyrillic = client.get("/library/authors/", {"letter": "д"}).json()
+    assert [item["name"] for item in cyrillic["items"]] == ["Фёдор Достоевский"]
+    assert sorted(cyrillic["letters"]) == sorted(["A", "Z", "Б", "Д", "Κ"])
+
 
 @pytest.mark.django_db(transaction=True)
 def test_rescan_invalidation_in_autocommit_removes_the_last_format() -> None:
