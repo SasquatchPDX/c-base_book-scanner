@@ -6,6 +6,7 @@
       <p class="eyebrow">Browse</p>
       <h1>Authors A–Z</h1>
     </div>
+    <p class="muted"><a href="{% url 'library-author-duplicates' %}?view=html">Duplicate authors</a> · <a href="{% url 'library-author-merges' %}?view=html">Merge history</a></p>
   </div>
   <form class="hero-search author-search" method="get" role="search">
     <input type="hidden" name="view" value="html">

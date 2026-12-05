@@ -26,6 +26,7 @@ misjudged, and the displayed name is never changed.
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -253,6 +254,32 @@ def letter_rows(present: Iterable[str]) -> list[LetterRow]:
         if letters := by_script.get(script.name):
             rows.append(LetterRow(script.name, tuple(sorted(set(letters))), script.rtl))
     return rows
+
+
+_NOT_A_WORD: Final = re.compile(r"[\W_]+")
+
+
+def author_match_key(sort_name: str) -> str:
+    """The key under which authors count as candidate duplicates (#263).
+
+    The folded sort key without punctuation, with runs of initials joined, so
+    "Tolkien, J. R. R.", "J.R.R. Tolkien" and "J. R. R. Tolkien" all give
+    "tolkien jrr", and "Jean-Paul Sartre" and "Jean Paul Sartre" agree. A given
+    name and its initial ("Ada" / "A.") stay apart: that takes a person's judgement.
+    """
+    key: list[str] = []
+    initials = ""
+    for word in _NOT_A_WORD.sub(" ", sort_name).split():
+        if len(word) == 1:
+            initials += word
+            continue
+        if initials:
+            key.append(initials)
+            initials = ""
+        key.append(word)
+    if initials:
+        key.append(initials)
+    return " ".join(key)[:SORT_NAME_MAX_LENGTH]
 
 
 def search_tokens(query: str) -> list[str]:

@@ -12,6 +12,8 @@ access to Django admin.
 | View worker-failure reviews | Yes | Yes |
 | Retry or acknowledge failed worker jobs | Requester only | Yes |
 | Edit book metadata and genres, read its history, and revert a change | Yes | Yes |
+| Merge duplicate authors and read the merge history | Yes | Yes |
+| Undo an author merge | Own merges only | Yes |
 | Work on scan pages, request rescans, and finish a cleaned book | Yes | Yes |
 | Delete a scan job and its working files | No | Yes |
 | Delete a canonical book and its published files | No | Yes |
@@ -28,6 +30,12 @@ On a book page, use **Edit metadata** to update its title, authors, ISBNs,
 language, publisher, description, or genres. **Metadata history** shows the
 editor and previous value. A stale form asks the editor to reload. Reverting a
 change records a new entry in the history.
+
+On **Authors A–Z**, **Duplicate authors** lists authors whose names differ
+only in order, case, accents, punctuation or the spacing of initials. Merging
+moves their books to the author you keep and never deletes a record: the other
+spellings keep pointing at it. **Merge history** records who merged what, and
+offers **Undo merge** to the member who merged and to admins.
 
 Scan deletion runs in a worker and logs the requesting admin. It cannot run
 while finalization is publishing a library variant.

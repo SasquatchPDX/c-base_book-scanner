@@ -1,0 +1,32 @@
+{% extends "core/base.html" %}
+{% block title %}Author merge history · ebooklib{% endblock %}
+{% block content %}
+<div class="narrow">
+  <h1>Author merge history</h1>
+  <p><a href="{% url 'library-author-duplicates' %}?view=html">Duplicate authors</a> · <a href="{% url 'library-authors' %}?view=html">Authors A–Z</a></p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% for row in rows %}
+    {% with merge=row.merge %}
+    <article class="action-panel">
+      <h2>{{ merge.merged_names|join:", " }} → <a href="{% url 'library-books' %}?view=html&amp;author_id={{ merge.survivor_id }}">{{ merge.survivor.full_name }}</a></h2>
+      <p class="muted"><time datetime="{{ merge.created_at|date:'c' }}">{{ merge.created_at }}</time> · {% if merge.actor %}{{ merge.actor.get_username }}{% else %}unknown member{% endif %} · {{ merge.book_count }} book{{ merge.book_count|pluralize }}{% if merge.undone_at %} · undone <time datetime="{{ merge.undone_at|date:'c' }}">{{ merge.undone_at }}</time>{% if merge.undone_by %} by {{ merge.undone_by.get_username }}{% endif %}{% endif %}</p>
+      {% if row.can_undo %}
+        <form method="post" action="{% url 'library-author-merge-undo' merge.pk %}">
+          {% csrf_token %}
+          <button type="submit" class="secondary">Undo merge</button>
+        </form>
+      {% endif %}
+    </article>
+    {% endwith %}
+  {% empty %}
+    <p>No authors have been merged.</p>
+  {% endfor %}
+  {% if page.has_other_pages %}
+    <nav aria-label="Merge history pages">
+      {% if page.has_previous %}<a href="?view=html&amp;page={{ page.previous_page_number }}">Previous</a>{% endif %}
+      Page {{ page.number }} of {{ page.paginator.num_pages }}
+      {% if page.has_next %}<a href="?view=html&amp;page={{ page.next_page_number }}">Next</a>{% endif %}
+    </nav>
+  {% endif %}
+</div>
+{% endblock %}

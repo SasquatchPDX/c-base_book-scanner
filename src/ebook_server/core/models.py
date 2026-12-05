@@ -133,6 +133,19 @@ class Author(models.Model):
         max_length=author_sort.SORT_NAME_MAX_LENGTH, default="", editable=False
     )
     sort_letter = models.CharField(max_length=1, default="#", editable=False)
+    # Candidate-duplicate key (#263): authors that share it are offered for merging.
+    match_key = models.CharField(
+        max_length=author_sort.SORT_NAME_MAX_LENGTH, default="", editable=False
+    )
+    # Set when this record was merged into another author (#263). The record stays,
+    # without book links, so its spelling keeps resolving to the survivor.
+    merged_into = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="merged_authors",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -143,22 +156,70 @@ class Author(models.Model):
             models.Index(
                 fields=["sort_letter", "sort_name", "id"], name="core_author_letter_sort_idx"
             ),
+            models.Index(fields=["match_key", "id"], name="core_author_match_key_idx"),
         ]
 
     def __str__(self) -> str:
         return self.full_name
 
     def refresh_sort_name(self) -> None:
-        """Derive `sort_name`/`sort_letter` from `full_name` (also for `bulk_create`)."""
+        """Derive `sort_name`/`sort_letter`/`match_key` from `full_name` (also for
+        `bulk_create`)."""
         self.sort_name = author_sort.author_sort_name(self.full_name)
         self.sort_letter = author_sort.index_letter(self.sort_name)
+        self.match_key = author_sort.author_match_key(self.sort_name)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         self.refresh_sort_name()
         update_fields = kwargs.get("update_fields")
         if update_fields is not None and "full_name" in update_fields:
-            kwargs["update_fields"] = {*update_fields, "sort_name", "sort_letter"}
+            kwargs["update_fields"] = {*update_fields, "sort_name", "sort_letter", "match_key"}
         super().save(*args, **kwargs)
+
+
+class AuthorMerge(models.Model):
+    """One merge of duplicate author records into a survivor (#263), and how to undo it.
+
+    The book links of the merged authors were moved to the survivor: `moved_links`
+    lists the link rows that were re-pointed and `removed_links` the ones dropped
+    because the book already had the survivor (or another merged author) earlier in
+    its author list, each as `[link_id, book_id, original_author_id]`. `repointed`
+    lists `[author_id, previous_merged_into_id]` for authors that had been merged
+    into one of the merged authors before and now point at the survivor.
+    """
+
+    survivor = models.ForeignKey(Author, on_delete=models.CASCADE, related_name="merges")
+    merged_author_ids = models.JSONField(default=list)
+    merged_names = models.JSONField(default=list)
+    moved_links = models.JSONField(default=list)
+    removed_links = models.JSONField(default=list)
+    repointed = models.JSONField(default=list)
+    actor = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="author_merges",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    undone_at = models.DateTimeField(null=True, blank=True)
+    undone_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="+",
+    )
+
+    class Meta:
+        ordering: ClassVar[list[str]] = ["-created_at", "-id"]
+
+    def __str__(self) -> str:
+        return f"{', '.join(self.merged_names)} -> {self.survivor_id}"
+
+    @property
+    def book_count(self) -> int:
+        return len({link[1] for link in [*self.moved_links, *self.removed_links]})
 
 
 class Category(models.Model):

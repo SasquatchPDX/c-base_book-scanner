@@ -450,3 +450,43 @@ def test_book_genre_rows_and_aliases_on_postgresql() -> None:
     assert not BookSearchFacet.objects.filter(book=book, kind="genre").exists()
     assert _ids(client.get("/library/books/", {"genre": "solar punk"}).json()) == []
     assert search.verify_search_index(sample=100).ok
+
+
+@pytest.mark.django_db(transaction=True)
+def test_author_merge_and_undo_keep_search_facets_and_link_ids_on_postgresql() -> None:
+    from ebook_server.core import author_merge
+
+    _book("Notes", authors=("Ada Lovelace",), formats=("epub",))
+    _book("Sketch", authors=("Lovelace, Ada", "Charles Babbage"), formats=("epub",))
+    _book("Letters", authors=("ada lovelace", "Ada Lovelace"), formats=("epub",))
+    ada = Author.objects.get(full_name="Ada Lovelace")
+    others = list(Author.objects.filter(match_key="lovelace ada").exclude(pk=ada.pk))
+    through = Book.authors.through
+    before = sorted(through.objects.values_list("id", "book_id", "author_id"))
+    client = _client()
+
+    groups = client.get("/library/authors/duplicates/").json()["groups"]
+    assert [len(group["authors"]) for group in groups] == [3]
+    merge = author_merge.merge_authors(
+        survivor_id=ada.pk, author_ids=[author.pk for author in others], actor=None
+    )
+
+    facets = client.get("/library/books/", {"facets": "author"}).json()["facets"]["author"]
+    assert {item["value"]: item["count"] for item in facets} == {
+        "Ada Lovelace": 3,
+        "Charles Babbage": 1,
+    }
+    old_id = client.get("/library/books/", {"author_id": others[0].pk}).json()
+    assert len(old_id["items"]) == 3
+
+    author_merge.undo_merge(merge_id=merge.pk, user=None, is_admin=True)
+    assert sorted(through.objects.values_list("id", "book_id", "author_id")) == before
+    facets = client.get("/library/books/", {"facets": "author"}).json()["facets"]["author"]
+    assert {item["value"]: item["count"] for item in facets} == {
+        "Ada Lovelace": 2,
+        "Lovelace, Ada": 1,
+        "ada lovelace": 1,
+        "Charles Babbage": 1,
+    }
+    # New links still get fresh ids after the restored ones.
+    _book("Later", authors=("Someone New",))

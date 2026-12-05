@@ -27,6 +27,7 @@ from django.views.decorators.http import require_GET, require_http_methods, requ
 from ebook_server.jobs import interactive_queue_position
 
 from . import (
+    author_merge,
     author_sort,
     book_deletion,
     combine,
@@ -640,7 +641,8 @@ def _library_search_request(request: HttpRequest) -> search.SearchRequest:
         genre=filters["genre"],
         language=filters["language"],
         book_format=filters["book_format"],
-        author_id=_optional_id(request.GET.get("author_id")),
+        # A merged author's id stands for the author it was merged into (#263).
+        author_id=author_merge.canonical_author_id(_optional_id(request.GET.get("author_id"))),
         genre_id=_optional_id(request.GET.get("genre_id")),
         category_id=_optional_id(request.GET.get("category_id")),
         decade=_optional_decade(request.GET.get("decade")),

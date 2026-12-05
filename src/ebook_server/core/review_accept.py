@@ -14,9 +14,8 @@ from typing import Any, cast
 from django.db import transaction
 from django.utils import timezone
 
-from . import genres, intake, metadata_search
+from . import author_merge, genres, intake, metadata_search
 from .models import (
-    Author,
     Book,
     FileVariant,
     Genre,
@@ -180,12 +179,8 @@ def book_for_candidate(candidate: MetadataCandidate, *, isbn: str | None = None)
         edition=candidate_edition or "",
     )
     book.publication_year = clean_publication_year(candidate.publication_year)
-    for author_name in candidate.authors:
-        if not isinstance(author_name, str):
-            continue
-        author, _ = Author.objects.get_or_create(full_name=author_name.strip())
-        if author_name.strip():
-            book.authors.add(author)
+    for author in author_merge.resolve_authors(candidate.authors):
+        book.authors.add(author)
     _add_isbn_identifiers(book, isbns)
     book.save()
     return book
@@ -230,10 +225,7 @@ def accept_candidate(
     authors = [] if candidate_has_authors else list(reviewer_authors or [])
     payload_additions: dict[str, Any] = dict(extra_payload or {})
     if authors and not book.authors.exists():
-        for author_name in authors:
-            author, _ = Author.objects.get_or_create(
-                full_name=intake._fit(Author, "full_name", author_name),
-            )
+        for author in author_merge.resolve_authors(authors):
             book.authors.add(author)
         payload_additions["reviewer_authors"] = authors
     payload_additions.update(

@@ -134,3 +134,5 @@ details.st-job-line ul{margin:2px 0 0;padding-left:1.2em}
 .st-align-grid{display:grid;grid-template-columns:repeat(3,22px);gap:6px;border:0;margin:0;padding:0}
 .st-align-grid legend{font-weight:700;padding:0;margin-bottom:4px}
 .st-align-grid input{width:18px;height:18px;margin:0}
+/* Duplicate authors (#263). */
+.duplicate-group{display:grid;gap:12px;margin:0 0 14px}.duplicate-group fieldset{border:0;padding:0;margin:0;min-width:0}.duplicate-group legend{font:700 1.2rem Georgia,serif;margin-bottom:8px;padding:0}.duplicate-members{width:100%;border-collapse:collapse}.duplicate-members th,.duplicate-members td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line)}.duplicate-members th{font-size:.76rem;text-transform:uppercase;letter-spacing:.08em;color:var(--muted)}.duplicate-members input{width:auto}.duplicate-group button{justify-self:start}

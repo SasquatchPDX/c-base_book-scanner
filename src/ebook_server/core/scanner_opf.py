@@ -55,7 +55,15 @@ from django.utils import timezone
 
 from ebook_server.jobs import get_queue, metadata_queue_name
 
-from . import identification, intake, metadata_search, review_accept, scan_lifecycle, scan_manifest
+from . import (
+    author_merge,
+    identification,
+    intake,
+    metadata_search,
+    review_accept,
+    scan_lifecycle,
+    scan_manifest,
+)
 from .languages import normalize_language
 from .models import (
     Author,
@@ -462,12 +470,7 @@ def _record(
 
 def _write_field(book: Book, field_name: str, value: Any, previous: Any) -> None:
     if field_name == "authors":
-        authors = [
-            Author.objects.get_or_create(full_name=intake._fit(Author, "full_name", name))[0]
-            for name in value
-            if isinstance(name, str) and name.strip()
-        ]
-        book.authors.set(authors)
+        book.authors.set(author_merge.resolve_authors(value))
         book.save(update_fields=["updated_at"])
         return
     if field_name == "isbn":

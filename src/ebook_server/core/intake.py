@@ -46,6 +46,7 @@ from ebook_server.storage import (
 
 from . import (
     archive_layout,
+    author_merge,
     genres,
     identification,
     metadata_search,
@@ -55,7 +56,6 @@ from . import (
     upload_contributions,
 )
 from .models import (
-    Author,
     Book,
     CoverImage,
     FileVariant,
@@ -2558,8 +2558,7 @@ def _provision_book_from_manual_metadata(
         edition=_fit(Book, "edition", edition),
     )
     book.publication_year = clean_publication_year(publication_year)
-    for raw_author in authors or []:
-        author, _ = Author.objects.get_or_create(full_name=_fit(Author, "full_name", raw_author))
+    for author in author_merge.resolve_authors(authors or []):
         book.authors.add(author)
     if isbn10:
         Identifier.objects.get_or_create(
@@ -3177,10 +3176,7 @@ def _provision_book_from_metadata(
                 return book
 
         book = Book.objects.create(title=_fit(Book, "title", candidate.title))
-        for author_name in candidate.authors:
-            author, _ = Author.objects.get_or_create(
-                full_name=_fit(Author, "full_name", author_name),
-            )
+        for author in author_merge.resolve_authors(candidate.authors):
             book.authors.add(author)
         if candidate.isbn10:
             Identifier.objects.get_or_create(
