@@ -1,10 +1,24 @@
 /**
- * Fold-out reader panel for the metadata review page (issue #6).
+ * Fold-out reader panel for the review page (#6) and the book page (#260).
  *
- * The panel is collapsed by default. Each attached file is a tab; the viewer picks a
+ * The panel is collapsed by default. Each file is a tab; the viewer picks a
  * renderer by preview kind: pdf.js for PDF, server-decoded plain text, server-sanitized
  * HTML in a script-less sandboxed frame for EPUB/HTML/FB2, and page images for CBZ.
+ *
+ * On a book page (`data-track-reading`) the panel resumes each file at the member's
+ * stored position and reports position and reading time (see `reading-tracker`).
+ * "Read …" buttons (`data-reader-open`) and `data-initial-source` (the `?read=`
+ * deep link) open the panel on a file.
  */
+
+import {
+  observeFirstVisible,
+  type ObserveVisible,
+  type ReadingReport,
+  ReadingTracker,
+  scrollToItem,
+  type TrackerOptions,
+} from "./reading-tracker";
 
 export type PreviewKind = "pdf" | "text" | "document" | "images" | "image" | "none";
 
@@ -20,6 +34,10 @@ export interface ReaderSource {
   downloadUrl: string;
   bookUrl: string;
   hint: string;
+  /** Book page only: where reading positions are reported (#260). */
+  positionUrl: string;
+  /** The member's stored position in this file, if any. */
+  position: number | null;
 }
 
 export interface TextPagePayload {
@@ -39,9 +57,22 @@ export interface PdfHandle {
   destroy: () => void;
 }
 
+export interface PdfOptions {
+  startPage?: number;
+  onPage?: (page: number, pageCount: number) => void;
+}
+
 export interface ReaderDeps {
   fetchJson: (url: string) => Promise<unknown>;
-  renderPdf: (container: HTMLElement, url: string, workerSrc: string) => Promise<PdfHandle>;
+  renderPdf: (
+    container: HTMLElement,
+    url: string,
+    workerSrc: string,
+    options?: PdfOptions,
+  ) => Promise<PdfHandle>;
+  postJson: (url: string, body: unknown, csrfToken: string) => Promise<void>;
+  observeVisible: ObserveVisible;
+  trackerOptions: Partial<TrackerOptions>;
 }
 
 export function parsePreviewKind(value: string | undefined): PreviewKind {
@@ -60,7 +91,19 @@ export function sourceFromElement(element: HTMLElement): ReaderSource {
     downloadUrl: data.downloadUrl ?? "",
     bookUrl: data.bookUrl ?? "",
     hint: data.hint ?? "",
+    positionUrl: data.positionUrl ?? "",
+    position: parsePosition(data.position),
   };
+}
+
+export function parsePosition(value: string | undefined): number | null {
+  const position = Number(value);
+  return value && Number.isInteger(position) && position >= 1 ? position : null;
+}
+
+/** The stored position clamped to what the file has now (it may have fewer pages). */
+export function resumeAt(source: ReaderSource, total: number): number {
+  return Math.min(Math.max(source.position ?? 1, 1), Math.max(total, 1));
 }
 
 export function textPageUrl(source: ReaderSource, page: number): string {
@@ -115,9 +158,23 @@ async function defaultRenderPdf(
   container: HTMLElement,
   url: string,
   workerSrc: string,
+  options: PdfOptions = {},
 ): Promise<PdfHandle> {
   const module = await import("./review-reader-pdf");
-  return module.renderPdf(container, url, workerSrc);
+  return module.renderPdf(container, url, workerSrc, options);
+}
+
+async function defaultPostJson(url: string, body: unknown, csrfToken: string): Promise<void> {
+  const response = await fetch(url, {
+    method: "POST",
+    credentials: "same-origin",
+    keepalive: true,
+    headers: { "Content-Type": "application/json", "X-CSRFToken": csrfToken },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) {
+    throw new Error(`position not saved (HTTP ${response.status})`);
+  }
 }
 
 function isTextPage(value: unknown): value is TextPagePayload {
@@ -132,9 +189,7 @@ function isTextPage(value: unknown): value is TextPagePayload {
 
 function isParts(value: unknown): value is PartsPayload {
   return (
-    typeof value === "object" &&
-    value !== null &&
-    Array.isArray((value as PartsPayload).parts)
+    typeof value === "object" && value !== null && Array.isArray((value as PartsPayload).parts)
   );
 }
 
@@ -163,6 +218,9 @@ export class ReviewReader {
   private readonly deps: ReaderDeps;
   private generation = 0;
   private pdfHandle: PdfHandle | null = null;
+  private disposeView: () => void = () => undefined;
+  private readonly tracksReading: boolean;
+  tracker: ReadingTracker | null = null;
   activeKey: string | null = null;
 
   constructor(root: HTMLElement, deps: Partial<ReaderDeps> = {}) {
@@ -170,7 +228,11 @@ export class ReviewReader {
     this.deps = {
       fetchJson: deps.fetchJson ?? defaultFetchJson,
       renderPdf: deps.renderPdf ?? defaultRenderPdf,
+      postJson: deps.postJson ?? defaultPostJson,
+      observeVisible: deps.observeVisible ?? observeFirstVisible,
+      trackerOptions: deps.trackerOptions ?? {},
     };
+    this.tracksReading = root.dataset.trackReading !== undefined;
     this.toggleButton = root.querySelector<HTMLButtonElement>("[data-reader-toggle]");
     this.body = root.querySelector<HTMLElement>("[data-reader-body]");
     this.viewer = root.querySelector<HTMLElement>("[data-reader-viewer]");
@@ -191,25 +253,52 @@ export class ReviewReader {
         void this.select(tab.dataset.readerSource ?? "");
       });
     }
+    // "Read EPUB" buttons elsewhere on the page open the panel on that file.
+    for (const button of document.querySelectorAll<HTMLElement>("[data-reader-open]")) {
+      button.addEventListener("click", () => this.open(button.dataset.readerOpen));
+    }
+    if (this.tracksReading) {
+      const activity = (): void => this.tracker?.activity();
+      for (const type of ["scroll", "wheel", "keydown", "pointerdown"]) {
+        root.addEventListener(type, activity, { capture: true, passive: true });
+      }
+      document.addEventListener("visibilitychange", () => this.tracker?.visibilityChanged());
+      window.addEventListener("pagehide", () => void this.tracker?.flush());
+    }
+    const initial = root.dataset.initialSource;
+    if (initial && this.tabs.some((tab) => tab.dataset.readerSource === initial)) {
+      this.open(initial);
+    }
   }
 
   get isOpen(): boolean {
     return this.root.classList.contains("is-open");
   }
 
-  open(): void {
+  open(key?: string): void {
     this.root.classList.add("is-open");
     if (this.body) {
       this.body.hidden = false;
     }
     this.toggleButton?.setAttribute("aria-expanded", "true");
-    if (this.activeKey === null && this.tabs.length > 0) {
+    if (key && key !== this.activeKey) {
+      void this.select(key);
+    } else if (this.activeKey === null && this.tabs.length > 0) {
       void this.select(this.tabs[0]?.dataset.readerSource ?? "");
+    } else if (this.tracksReading && this.tracker === null && this.activeKey !== null) {
+      // Reopened after a close: reload the same file at its saved position and
+      // start a new reading clock.
+      void this.select(this.activeKey);
+    } else {
+      this.tracker?.activity();
     }
     this.root.querySelector<HTMLElement>("[data-reader-close]")?.focus();
   }
 
   close(): void {
+    // Closing stops the reading clock and saves the position.
+    void this.tracker?.close();
+    this.tracker = null;
     this.root.classList.remove("is-open");
     if (this.body) {
       this.body.hidden = true;
@@ -240,6 +329,10 @@ export class ReviewReader {
     }
     this.pdfHandle?.destroy();
     this.pdfHandle = null;
+    this.disposeView();
+    this.disposeView = () => undefined;
+    void this.tracker?.close();
+    this.tracker = this.tracksReading && source.positionUrl ? this.newTracker(source, tab) : null;
     this.viewer.classList.remove("has-frame");
     this.viewer.replaceChildren(element("p", "review-reader-message muted", "Loading…"));
     this.renderMeta(source);
@@ -252,6 +345,38 @@ export class ReviewReader {
         const reason = error instanceof Error ? error.message : String(error);
         this.showMessage(source, `The preview could not be shown: ${reason}`);
       }
+    }
+  }
+
+  private newTracker(source: ReaderSource, tab: HTMLElement): ReadingTracker {
+    const csrfToken = this.root.dataset.csrfToken ?? "";
+    const send = async (report: ReadingReport): Promise<void> => {
+      // A later reopen resumes here without reloading the page.
+      tab.dataset.position = String(report.position);
+      await this.deps.postJson(source.positionUrl, report, csrfToken);
+    };
+    return new ReadingTracker(
+      {
+        now: () => Date.now(),
+        send,
+        isVisible: () => document.visibilityState !== "hidden",
+        focusInFrame: () => {
+          const active = document.activeElement;
+          return active instanceof HTMLIFrameElement && this.root.contains(active);
+        },
+        setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+        clearTimeout: (handle) => window.clearTimeout(handle as number),
+        setInterval: (callback, ms) => window.setInterval(callback, ms),
+        clearInterval: (handle) => window.clearInterval(handle as number),
+      },
+      this.deps.trackerOptions,
+    );
+  }
+
+  /** The member is at `position` of `total` in the current file. */
+  private report(position: number, total: number, isCurrent: () => boolean): void {
+    if (isCurrent()) {
+      this.tracker?.setPosition(position, total);
     }
   }
 
@@ -305,13 +430,17 @@ export class ReviewReader {
         image.alt = source.filename;
         list.append(image);
         viewer.replaceChildren(list);
+        this.report(1, 1, isCurrent);
         return;
       }
       case "pdf": {
         const holder = element("div");
         viewer.replaceChildren(holder);
         const workerSrc = this.root.dataset.pdfWorker ?? "";
-        const handle = await this.deps.renderPdf(viewer, fileUrl(source), workerSrc);
+        const handle = await this.deps.renderPdf(viewer, fileUrl(source), workerSrc, {
+          startPage: source.position ?? 1,
+          onPage: (page, pageCount) => this.report(page, pageCount, isCurrent),
+        });
         if (!isCurrent()) {
           handle.destroy();
           return;
@@ -337,8 +466,16 @@ export class ReviewReader {
     const more = element("button", "secondary review-reader-more", "Load more");
     more.type = "button";
     const note = element("p", "review-reader-message muted");
+    const pages: HTMLElement[] = [];
     let nextPage = 1;
+    let pageCount = 1;
 
+    const track = (): void => {
+      this.disposeView();
+      this.disposeView = this.deps.observeVisible(pages, viewer, (index) =>
+        this.report(index + 1, pageCount, isCurrent),
+      );
+    };
     const loadPage = async (): Promise<void> => {
       const payload = await this.deps.fetchJson(textPageUrl(source, nextPage));
       if (!isCurrent()) {
@@ -347,7 +484,13 @@ export class ReviewReader {
       if (!isTextPage(payload)) {
         throw new Error("unexpected text response");
       }
-      pre.append(document.createTextNode(payload.text));
+      // Each text page is a span, so the reader knows which one the member is in.
+      const page = element("span");
+      page.dataset.textPage = String(payload.page);
+      page.append(document.createTextNode(payload.text));
+      pre.append(page);
+      pages.push(page);
+      pageCount = payload.page_count;
       nextPage = payload.page + 1;
       more.hidden = payload.page >= payload.page_count;
       note.textContent =
@@ -359,6 +502,11 @@ export class ReviewReader {
     more.addEventListener("click", () => {
       more.disabled = true;
       loadPage()
+        .then(() => {
+          if (isCurrent()) {
+            track();
+          }
+        })
         .catch((error: unknown) => {
           note.textContent = error instanceof Error ? error.message : String(error);
         })
@@ -367,9 +515,18 @@ export class ReviewReader {
         });
     });
     await loadPage();
-    if (isCurrent()) {
-      viewer.replaceChildren(pre, more, note);
+    // Resume: load up to the stored text page (clamped to the pages there are now).
+    while (isCurrent() && nextPage <= resumeAt(source, pageCount)) {
+      await loadPage();
     }
+    if (!isCurrent()) {
+      return;
+    }
+    viewer.replaceChildren(pre, more, note);
+    const start = resumeAt(source, pageCount);
+    scrollToItem(pages[start - 1]);
+    this.report(start, pageCount, isCurrent);
+    track();
   }
 
   private async fetchParts(source: ReaderSource): Promise<PartsPayload> {
@@ -413,11 +570,12 @@ export class ReviewReader {
       previous.disabled = current <= 1;
       next.disabled = current >= parts.length;
       frame.src = documentPartUrl(source, current);
+      this.report(current, parts.length, isCurrent);
     };
     select.addEventListener("change", () => show(Number(select.value)));
     previous.addEventListener("click", () => show(current - 1));
     next.addEventListener("click", () => show(current + 1));
-    show(1);
+    show(resumeAt(source, parts.length));
 
     viewer.classList.add("has-frame");
     if (parts.length > 1) {
@@ -439,6 +597,7 @@ export class ReviewReader {
       return;
     }
     const list = element("div", "review-reader-pages");
+    const images: HTMLElement[] = [];
     for (const part of parts) {
       const image = element("img");
       image.loading = "lazy";
@@ -446,8 +605,15 @@ export class ReviewReader {
       image.alt = `Page ${part.index}: ${part.label}`;
       image.src = pageImageUrl(source, part.index);
       list.append(image);
+      images.push(image);
     }
     viewer.replaceChildren(list);
+    const start = resumeAt(source, parts.length);
+    scrollToItem(images[start - 1]);
+    this.report(start, parts.length, isCurrent);
+    this.disposeView = this.deps.observeVisible(images, viewer, (index) =>
+      this.report(index + 1, parts.length, isCurrent),
+    );
   }
 }
 

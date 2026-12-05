@@ -2040,6 +2040,34 @@ uv run pytest -q
 Monitor queue depth, failed `ProcessingJob` and `ImportJob` records, provider/OCR
 errors, storage capacity, and health endpoint status. Do not log document content.
 
+## Reading in the browser
+
+A book page offers **Read EPUB**, **Read PDF** and so on for every library file the
+browser can display: PDF (pdf.js), EPUB, HTML and FB2 (sanitized chapters in a
+script-less sandboxed frame), plain text, CBZ and single images. MOBI, AZW3,
+DjVu, CBR and TIFF keep only their download link. The reader is the same panel
+the review page uses (`review_reader_views.py`); book routes live under
+`/library/books/<id>/reader/<key>/` and serve exactly what the book's
+**Download** buttons serve (complete variants, no raw-scan books, no cleaned
+variant of a pending scan). A referenced file that changed on storage is refused
+with 409, as for downloads. `?read=v<variant id>` opens the reader on that file.
+
+The reader saves each member's position per file (`ReadingPosition`): the PDF
+page, EPUB/HTML/FB2 chapter, text page or comic image at the top of the reader,
+and reopens there. It also adds up reading time, counted only while the panel
+is open, the tab is visible and the member scrolled, pressed a key or turned a
+page within the last two minutes (ten while the focus is in a chapter frame).
+The server accepts at most 120 s per report and never more than the time since
+the previous report.
+
+Once a member has read a file for `BOOK_SCANNER_READING_MIN_SECONDS` (default
+300, five minutes), the book appears on their **Continue reading** shelf at the
+top of the start page: most recent first, one card per book, with its format,
+position ("p. 112 / 340", "Chapter 4 of 23") and a progress bar. **Remove**
+forgets the member's positions for that book. The shelf is per member and is
+never part of the cached landing-page context. Positions are deleted with their
+file variant or member account.
+
 ## Library search index
 
 `/library/books/` searches a denormalised row per book (`BookSearchDocument`

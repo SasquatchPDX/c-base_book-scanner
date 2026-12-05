@@ -34,6 +34,7 @@ from . import (
     conversion,
     library_visibility,
     ocr,
+    reading,
     search,
 )
 from . import thumbnails as thumbnails_module
@@ -51,6 +52,7 @@ from .models import (
 )
 from .referenced_files import ReferencedFileError, ensure_reference_intact
 from .storage_registry import StorageConfigurationError, backend_for_location
+from .templatetags.review_reader_tags import book_reader_entries
 from .view_helpers import (
     _active_library_profile,
     _as_positive_int,
@@ -76,6 +78,7 @@ def library_home(request: HttpRequest) -> HttpResponseBase:
         started = time.perf_counter()
         context = _library_landing_context()
         context.update(landing_contributions(profile))
+        context["continue_reading"] = _continue_reading(request.user)
         logger.info(
             "library_landing",
             duration_ms=round((time.perf_counter() - started) * 1000, 1),
@@ -174,6 +177,21 @@ def _shelf_books(book_ids: list[int]) -> dict[int, Book]:
     return thumbnails_module.with_thumbnail_refs(
         library_visibility.visible_books().prefetch_related("authors")
     ).in_bulk(book_ids)
+
+
+def _continue_reading(user: Any) -> list[dict[str, Any]]:
+    """The member's "Continue reading" shelf (#260): started books, most recent first.
+
+    Per member, so never part of the cached landing context. Two queries: the
+    positions, then the books with their cover thumbnails.
+    """
+    started = reading.started_books(user, limit=SHELF_SIZE)
+    books = _shelf_books([entry.book_id for entry in started])
+    return [
+        {**_shelf_card(books[entry.book_id]), "reading": entry}
+        for entry in started
+        if entry.book_id in books
+    ]
 
 
 def _library_landing_context() -> dict[str, Any]:
@@ -853,13 +871,22 @@ def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
             )
     payload["scan_provenance"] = list(scan_provenance.values())
     if _wants_html(request):
+        # The reader panel (#260): one "Read …" button per variant it can render.
+        reader_entries = book_reader_entries(book.pk, request.user)
+        read_labels = {entry["source"].variant_id: entry["read_label"] for entry in reader_entries}
+        variants = [
+            {**variant, "read_label": read_labels.get(variant["id"], "")}
+            for variant in payload.get("variants", [])
+        ]
         return render(
             request,
             "core/library_book_detail.html",
             {
                 "book": book,
                 "book_payload": payload,
-                "variants": payload.get("variants", []),
+                "reader_entries": reader_entries,
+                "read_source": request.GET.get("read", "").strip(),
+                "variants": variants,
                 "identifiers": payload["identifiers"],
                 "conversion_options": payload.get("conversion_options", []),
                 "combine_options": payload["combine_options"],

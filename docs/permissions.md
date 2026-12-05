@@ -13,6 +13,7 @@ access to Django admin.
 | Retry or acknowledge failed worker jobs | Requester only | Yes |
 | Edit book metadata and genres, read its history, and revert a change | Yes | Yes |
 | Merge duplicate authors and read the merge history | Yes | Yes |
+| Read a book in the browser and keep their own reading positions | Yes | Yes |
 | Undo an author merge | Own merges only | Yes |
 | Work on scan pages, request rescans, and finish a cleaned book | Yes | Yes |
 | Delete a scan job and its working files | No | Yes |
@@ -30,6 +31,9 @@ On a book page, use **Edit metadata** to update its title, authors, ISBNs,
 language, publisher, description, or genres. **Metadata history** shows the
 editor and previous value. A stale form asks the editor to reload. Reverting a
 change records a new entry in the history.
+
+Reading positions belong to the member who read: nobody else, admins included,
+sees them in the application, and they earn no contribution points.
 
 On **Authors A–Z**, **Duplicate authors** lists authors whose names differ
 only in order, case, accents, punctuation or the spacing of initials. Merging

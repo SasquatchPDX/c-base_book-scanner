@@ -1,4 +1,4 @@
-"""Read-only previews of the files attached to a review task (issue #6).
+"""Read-only previews of the files of a review task (#6) or a library book (#260).
 
 Every helper here treats the file as untrusted: archive members are looked up by exact
 name (never joined onto a filesystem path), reads are size-bounded, markup is rebuilt
@@ -26,6 +26,7 @@ from defusedxml import ElementTree as ET
 from defusedxml.common import DefusedXmlException
 from django.conf import settings as django_settings
 
+from . import library_visibility
 from .intake import ValidationError, _validate_zip_container
 from .models import FileVariant, ImportJob, ReviewTask, StorageLocation
 
@@ -110,7 +111,7 @@ def preview_kind(file_format: str) -> str:
 
 @dataclass(frozen=True)
 class ReaderSource:
-    """One previewable file attached to a review task."""
+    """One previewable file: attached to a review task, or a variant of a library book."""
 
     key: str
     label: str
@@ -130,9 +131,12 @@ class ReaderSource:
 
 def _variant_source(variant: FileVariant) -> ReaderSource:
     origin = variant.get_source_type_display()
+    label = f"{variant.format.upper()} · {origin}"
+    if variant.part_index is not None:
+        label = f"{label} · {variant.part_index}. {variant.part_label or 'Part'}"
     return ReaderSource(
         key=f"v{variant.pk}",
-        label=f"{variant.format.upper()} · {origin}",
+        label=label,
         file_format=variant.format,
         mime_type=variant.mime_type,
         original_filename=variant.original_filename,
@@ -199,6 +203,36 @@ def find_source(task: ReviewTask, key: str) -> ReaderSource | None:
     if not _SOURCE_KEY.match(key):
         return None
     for source in reader_sources(task):
+        if source.key == key:
+            return source
+    return None
+
+
+def book_sources(book_id: int) -> list[ReaderSource]:
+    """The variants of a library book the reader can render, oldest first (#260).
+
+    Only what the library may serve for the book, the same rule as its downloads
+    (`library_visibility.library_variants`): complete variants, no raw-scan book,
+    no cleaned variant of a pending scan. Formats without a preview (MOBI, AZW3,
+    DjVu) are left out; they keep their download link.
+    """
+    variants = library_visibility.library_variants(
+        FileVariant.objects.filter(
+            book_id=book_id, processing_state=FileVariant.ProcessingState.COMPLETE
+        )
+    )
+    sources = [
+        _variant_source(variant)
+        for variant in variants.select_related("storage_location").order_by("id")
+    ]
+    return [source for source in sources if source.kind != PREVIEW_NONE]
+
+
+def find_book_source(book_id: int, key: str) -> ReaderSource | None:
+    """Resolve ``key`` only among the book's readable library variants."""
+    if not _SOURCE_KEY.match(key) or key == "import":
+        return None
+    for source in book_sources(book_id):
         if source.key == key:
             return source
     return None

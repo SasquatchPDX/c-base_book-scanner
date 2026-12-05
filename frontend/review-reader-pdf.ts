@@ -1,6 +1,8 @@
 // The prebuilt minified bundle keeps the committed dist (and its source map) small.
 import { getDocument, GlobalWorkerOptions } from "pdfjs-dist/build/pdf.min.mjs";
 
+import { observeFirstVisible, scrollToItem } from "./reading-tracker";
+
 const MAX_PAGE_WIDTH = 900;
 const MAX_PIXEL_RATIO = 2;
 
@@ -9,11 +11,19 @@ export interface PdfHandle {
   destroy: () => void;
 }
 
+export interface PdfOptions {
+  /** Page to show first (a stored reading position, #260); clamped to the page count. */
+  startPage?: number;
+  /** Called with the page at the top of the reader whenever it changes. */
+  onPage?: (page: number, pageCount: number) => void;
+}
+
 /** Render a PDF into ``container`` as a scrollable column of lazily drawn pages. */
 export async function renderPdf(
   container: HTMLElement,
   url: string,
   workerSrc: string,
+  options: PdfOptions = {},
 ): Promise<PdfHandle> {
   GlobalWorkerOptions.workerSrc = workerSrc;
   const loadingTask = getDocument({
@@ -23,8 +33,10 @@ export async function renderPdf(
     stopAtErrors: false,
   });
   let observer: IntersectionObserver | null = null;
+  let stopTracking: () => void = () => undefined;
   const destroy = (): void => {
     observer?.disconnect();
+    stopTracking();
     void loadingTask.destroy();
   };
 
@@ -46,7 +58,9 @@ export async function renderPdf(
       const unscaled = page.getViewport({ scale: 1 });
       const cssWidth = Math.min(Math.max(list.clientWidth - 24, 200), MAX_PAGE_WIDTH);
       const ratio = Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO);
-      const viewport = page.getViewport({ scale: (cssWidth / unscaled.width) * ratio });
+      const viewport = page.getViewport({
+        scale: (cssWidth / unscaled.width) * ratio,
+      });
       const canvas = document.createElement("canvas");
       canvas.width = Math.floor(viewport.width);
       canvas.height = Math.floor(viewport.height);
@@ -73,6 +87,7 @@ export async function renderPdf(
       { root: container, rootMargin: "600px 0px" },
     );
 
+    const slots: HTMLElement[] = [];
     for (let pageNumber = 1; pageNumber <= pdf.numPages; pageNumber += 1) {
       const slot = document.createElement("div");
       slot.className = "review-reader-page";
@@ -82,7 +97,19 @@ export async function renderPdf(
       placeholder.style.aspectRatio = `${firstViewport.width} / ${firstViewport.height}`;
       slot.append(placeholder);
       list.append(slot);
+      slots.push(slot);
       observer.observe(slot);
+    }
+    const startPage = Math.min(Math.max(options.startPage ?? 1, 1), pdf.numPages);
+    if (startPage > 1) {
+      scrollToItem(slots[startPage - 1]);
+    }
+    if (options.onPage) {
+      const onPage = options.onPage;
+      onPage(startPage, pdf.numPages);
+      stopTracking = observeFirstVisible(slots, container, (index) =>
+        onPage(index + 1, pdf.numPages),
+      );
     }
     return { pageCount: pdf.numPages, destroy };
   } catch (error) {

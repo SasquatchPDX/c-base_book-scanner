@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   documentPartUrl,
+  resumeAt,
   initReviewReaders,
   pageImageUrl,
   parsePreviewKind,
@@ -48,8 +49,9 @@ function viewer(): HTMLElement {
   return document.querySelector<HTMLElement>("[data-reader-viewer]")!;
 }
 
-function stubDeps(responses: Record<string, unknown>): ReaderDeps & {
+function stubDeps(responses: Record<string, unknown>): Partial<ReaderDeps> & {
   fetchJson: ReturnType<typeof vi.fn>;
+  renderPdf: ReturnType<typeof vi.fn>;
 } {
   return {
     fetchJson: vi.fn(async (url: string) => {
@@ -200,6 +202,7 @@ describe("ReviewReader panel", () => {
       viewer(),
       "/reviews/7/reader/v5/file/",
       "/static/core/dist/pdf.worker.min.js",
+      expect.objectContaining({ startPage: 1 }),
     );
     expect(root.querySelector("[data-reader-meta]")?.textContent).toContain("3 pages");
   });
@@ -221,9 +224,9 @@ describe("ReviewReader panel", () => {
       link.getAttribute("href"),
     );
     expect(links).toEqual(["/reviews/7/reader/v6/file/?download=1", "/library/books/2/?view=html"]);
-    expect(unsupportedMessage(sourceFromElement(root.querySelector("[data-reader-source]")!))).toContain(
-      "request a conversion",
-    );
+    expect(
+      unsupportedMessage(sourceFromElement(root.querySelector("[data-reader-source]")!)),
+    ).toContain("request a conversion");
   });
 
   it("switches between formats and marks the selected tab", async () => {
@@ -256,7 +259,13 @@ describe("ReviewReader panel", () => {
     const reader = new ReviewReader(root, deps);
     const pending = reader.select("v1");
     await reader.select("v2");
-    release({ text: "stale", page: 1, page_count: 1, truncated: false, encoding: "utf-8" });
+    release({
+      text: "stale",
+      page: 1,
+      page_count: 1,
+      truncated: false,
+      encoding: "utf-8",
+    });
     await pending;
 
     expect(viewer().querySelector("pre")).toBeNull();
@@ -276,5 +285,183 @@ describe("ReviewReader panel", () => {
     mountPanel([{ key: "v1", kind: "text", format: "txt" }]);
     expect(initReviewReaders()).toHaveLength(1);
     expect(initReviewReaders()).toHaveLength(0);
+  });
+});
+
+function mountBookPanel(
+  tabs: { key: string; kind: string; format: string; position?: number }[],
+  initial = "",
+): HTMLElement {
+  const buttons = tabs
+    .map(
+      (tab) => `<button type="button" role="tab" aria-selected="false"
+        data-reader-source="${tab.key}" data-kind="${tab.kind}" data-format="${tab.format}"
+        data-filename="book.${tab.format}" data-size="1 KB"
+        data-base-url="/library/books/9/reader/${tab.key}/"
+        data-download-url="/library/books/9/reader/${tab.key}/file/?download=1"
+        data-book-url="" data-hint=""
+        data-position-url="/library/books/9/reader/${tab.key}/position/"
+        data-position="${tab.position ?? ""}">${tab.format}</button>`,
+    )
+    .join("");
+  const opens = tabs
+    .map((tab) => `<button type="button" data-reader-open="${tab.key}">Read ${tab.format}</button>`)
+    .join("");
+  document.body.innerHTML = `${opens}
+    <aside data-review-reader data-track-reading data-csrf-token="tok" data-pdf-worker="/w.js"${
+      initial ? ` data-initial-source="${initial}"` : ""
+    }>
+      <button type="button" data-reader-toggle aria-expanded="false">Read the book</button>
+      <section data-reader-body hidden>
+        <button type="button" data-reader-close>Close</button>
+        <div role="tablist">${buttons}</div>
+        <p data-reader-meta></p>
+        <div data-reader-viewer></div>
+      </section>
+    </aside>`;
+  return document.querySelector<HTMLElement>("[data-review-reader]")!;
+}
+
+function bookDeps(responses: Record<string, unknown>) {
+  const visible: ((index: number) => void)[] = [];
+  const deps = {
+    ...stubDeps(responses),
+    postJson: vi.fn(async () => undefined),
+    observeVisible: vi.fn(
+      (_items: HTMLElement[], _root: HTMLElement, onChange: (i: number) => void) => {
+        visible.push(onChange);
+        return () => undefined;
+      },
+    ),
+    trackerOptions: { debounceMs: 0 },
+  };
+  return { deps, visible };
+}
+
+describe("book reader (#260)", () => {
+  const chapters = {
+    "/library/books/9/reader/v2/parts/": {
+      parts: [
+        { index: 1, label: "one" },
+        { index: 2, label: "two" },
+        { index: 3, label: "three" },
+      ],
+    },
+  };
+
+  it("clamps a stored position to what the file has", () => {
+    const source = { position: 40 } as Parameters<typeof resumeAt>[0];
+    expect(resumeAt(source, 12)).toBe(12);
+    expect(resumeAt({ position: null } as Parameters<typeof resumeAt>[0], 12)).toBe(1);
+  });
+
+  it("opens on a Read button and resumes at the stored chapter", async () => {
+    const root = mountBookPanel([{ key: "v2", kind: "document", format: "epub", position: 2 }]);
+    const { deps } = bookDeps(chapters);
+    const reader = new ReviewReader(root, deps);
+    document.querySelector<HTMLButtonElement>("[data-reader-open='v2']")!.click();
+
+    await vi.waitFor(() => expect(viewer().querySelector("iframe")).not.toBeNull());
+    expect(root.querySelector<HTMLElement>("[data-reader-body]")!.hidden).toBe(false);
+    expect(viewer().querySelector("iframe")!.getAttribute("src")).toBe(
+      "/library/books/9/reader/v2/document/?part=2",
+    );
+    expect(reader.tracker?.position).toBe(2);
+    expect(reader.tracker?.total).toBe(3);
+  });
+
+  it("reports chapter changes to the position endpoint with the CSRF token", async () => {
+    const root = mountBookPanel([{ key: "v2", kind: "document", format: "epub" }]);
+    const { deps } = bookDeps(chapters);
+    const reader = new ReviewReader(root, deps);
+    await reader.select("v2");
+    const next = Array.from(viewer().querySelectorAll<HTMLButtonElement>("button"))[1]!;
+    next.click();
+    await vi.waitFor(() =>
+      expect(deps.postJson).toHaveBeenCalledWith(
+        "/library/books/9/reader/v2/position/",
+        expect.objectContaining({ position: 2, total: 3 }),
+        "tok",
+      ),
+    );
+    reader.close();
+    expect(reader.tracker).toBeNull();
+    reader.open();
+    await vi.waitFor(() =>
+      expect(viewer().querySelector("iframe")?.getAttribute("src")).toContain("part=2"),
+    );
+    expect(reader.activeKey).toBe("v2");
+    expect(reader.tracker).not.toBeNull();
+  });
+
+  it("opens the deep-linked file on load", async () => {
+    const root = mountBookPanel(
+      [
+        { key: "v1", kind: "image", format: "png" },
+        { key: "v2", kind: "document", format: "epub", position: 3 },
+      ],
+      "v2",
+    );
+    const { deps } = bookDeps(chapters);
+    const reader = new ReviewReader(root, deps);
+    await vi.waitFor(() => expect(viewer().querySelector("iframe")).not.toBeNull());
+    expect(reader.activeKey).toBe("v2");
+    expect(viewer().querySelector("iframe")!.getAttribute("src")).toContain("part=3");
+  });
+
+  it("tracks the visible comic page and resumes PDFs at the stored page", async () => {
+    const root = mountBookPanel([
+      { key: "v4", kind: "images", format: "cbz", position: 2 },
+      { key: "v5", kind: "pdf", format: "pdf", position: 7 },
+    ]);
+    const { deps, visible } = bookDeps({
+      "/library/books/9/reader/v4/parts/": {
+        parts: [
+          { index: 1, label: "1.png" },
+          { index: 2, label: "2.png" },
+          { index: 3, label: "3.png" },
+        ],
+      },
+    });
+    const reader = new ReviewReader(root, deps);
+    await reader.select("v4");
+    expect(reader.tracker?.position).toBe(2);
+    visible[0]?.(2);
+    expect(reader.tracker?.position).toBe(3);
+
+    await reader.select("v5");
+    expect(deps.renderPdf).toHaveBeenCalledWith(
+      viewer(),
+      "/library/books/9/reader/v5/file/",
+      "/w.js",
+      expect.objectContaining({ startPage: 7 }),
+    );
+  });
+
+  it("loads text up to the stored page", async () => {
+    const root = mountBookPanel([{ key: "v6", kind: "text", format: "txt", position: 2 }]);
+    const page = (n: number) => ({
+      text: `p${n}`,
+      page: n,
+      page_count: 3,
+      truncated: false,
+      encoding: "utf-8",
+    });
+    const { deps } = bookDeps({
+      "/library/books/9/reader/v6/text/?page=1": page(1),
+      "/library/books/9/reader/v6/text/?page=2": page(2),
+    });
+    const reader = new ReviewReader(root, deps);
+    await reader.select("v6");
+    expect(viewer().querySelector("pre")!.textContent).toBe("p1p2");
+    expect(reader.tracker?.position).toBe(2);
+    expect(reader.tracker?.total).toBe(3);
+  });
+
+  it("does not track reading on the review page", async () => {
+    const root = mountPanel([{ key: "v2", kind: "image", format: "png" }]);
+    const reader = new ReviewReader(root, stubDeps({}));
+    await reader.select("v2");
+    expect(reader.tracker).toBeNull();
   });
 });

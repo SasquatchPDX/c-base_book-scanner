@@ -123,6 +123,41 @@ class AppUserProfile(models.Model):
         return f"{self.ldap_uid} ({self.role})"
 
 
+class ReadingPosition(models.Model):
+    """Where a member stopped reading a file variant, and for how long they read it (#260).
+
+    Private to the member: shown only to them, never to others, and worth no
+    contribution points. `position` and `total` count what the reader can address
+    for the variant's kind (PDF pages, EPUB/HTML/FB2 parts, text pages, CBZ
+    images). `seconds_read` adds up the time the reader panel was open, the tab
+    visible and the member active; past `BOOK_SCANNER_READING_MIN_SECONDS` the book
+    counts as started. Deleted with the variant.
+    """
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="reading_positions"
+    )
+    variant = models.ForeignKey(
+        "FileVariant", on_delete=models.CASCADE, related_name="reading_positions"
+    )
+    position = models.PositiveIntegerField(default=1)
+    total = models.PositiveIntegerField(default=0)
+    seconds_read = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+    last_read_at = models.DateTimeField(default=now)
+
+    class Meta:
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.UniqueConstraint(fields=["user", "variant"], name="reading_position_unique")
+        ]
+        indexes: ClassVar[list[models.Index]] = [
+            models.Index(fields=["user", "-last_read_at"], name="reading_position_recent_idx")
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.user_id}: variant {self.variant_id} at {self.position}/{self.total}"
+
+
 class Author(models.Model):
     """Canonical author entity separated from free-form uploader metadata."""
 

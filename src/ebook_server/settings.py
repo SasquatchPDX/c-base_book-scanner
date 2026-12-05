@@ -179,6 +179,9 @@ class Settings(BaseSettings):
     review_batch_min_score: float = 0.75
     review_batch_ambiguity_margin: float = 0.05
     review_batch_max_tasks: int = 100
+    # Reading time after which a book counts as started and appears under
+    # "Continue reading" on the start page (#260).
+    reading_min_seconds: int = 300
     ocr_service_url: str = "http://localhost:8020"
     ocr_request_timeout: float = 30.0
     ocr_max_attempts: int = 40
@@ -551,6 +554,7 @@ BOOK_SCANNER_REVIEW_QUEUE_PAGE_SIZE = settings.review_queue_page_size
 BOOK_SCANNER_REVIEW_BATCH_MIN_SCORE = settings.review_batch_min_score
 BOOK_SCANNER_REVIEW_BATCH_AMBIGUITY_MARGIN = settings.review_batch_ambiguity_margin
 BOOK_SCANNER_REVIEW_BATCH_MAX_TASKS = settings.review_batch_max_tasks
+BOOK_SCANNER_READING_MIN_SECONDS = settings.reading_min_seconds
 BOOK_SCANNER_OCR_SERVICE_URL = settings.ocr_service_url
 BOOK_SCANNER_OCR_REQUEST_TIMEOUT = settings.ocr_request_timeout
 BOOK_SCANNER_OCR_MAX_ATTEMPTS = settings.ocr_max_attempts

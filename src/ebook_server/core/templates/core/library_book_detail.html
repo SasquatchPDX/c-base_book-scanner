@@ -1,4 +1,5 @@
 {% extends "core/base.html" %}
+{% load review_reader_tags %}
 {% block title %}{{ book.title }} · ebooklib{% endblock %}
 {% block content %}
   <article class="detail-layout">
@@ -29,8 +30,8 @@
         <h2>Available files</h2>
         <div class="variant-list">
           {% for variant in variants %}
-            <div><div><strong>{{ variant.format|upper }}{% if variant.part_index is not None %} · {{ variant.part_index }}. {{ variant.part_label|default:"Part" }}{% endif %}</strong><span>{{ variant.original_filename }} · {{ variant.size_bytes|filesizeformat }}</span></div><a class="button"
-   href="{% url 'library-book-download' book.id %}?variant_id={{ variant.id }}">Download</a></div>
+            <div><div><strong>{{ variant.format|upper }}{% if variant.part_index is not None %} · {{ variant.part_index }}. {{ variant.part_label|default:"Part" }}{% endif %}</strong><span>{{ variant.original_filename }} · {{ variant.size_bytes|filesizeformat }}</span></div><div class="variant-actions">{% if variant.read_label %}<button type="button" class="secondary" data-reader-open="v{{ variant.id }}">{{ variant.read_label }}</button>{% endif %}<a class="button"
+   href="{% url 'library-book-download' book.id %}?variant_id={{ variant.id }}">Download</a></div></div>
 {% empty %}<p>No downloadable variants are ready.</p>{% endfor %}
   </div>
   </section>
@@ -61,3 +62,4 @@
   </div>
   </article>
 {% endblock %}
+{% block body_extra %}{% if reader_entries %}{% book_reader_panel reader_entries read_source %}{% endif %}{% endblock %}

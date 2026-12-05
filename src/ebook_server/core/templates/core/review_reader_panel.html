@@ -1,6 +1,6 @@
 {% load static %}
 <link rel="stylesheet" href="{% static 'core/review-reader.css' %}">
-<aside class="review-reader" data-review-reader data-pdf-worker="{% static 'core/dist/pdf.worker.min.js' %}" aria-label="Book reader">
+<aside class="review-reader" data-review-reader data-pdf-worker="{% static 'core/dist/pdf.worker.min.js' %}"{% if tracks_reading %} data-track-reading data-csrf-token="{{ csrf_token }}"{% endif %}{% if initial_source %} data-initial-source="{{ initial_source }}"{% endif %} aria-label="Book reader">
   <button type="button" class="review-reader-toggle" data-reader-toggle aria-expanded="false" aria-controls="review-reader-body">Read the book</button>
   <section class="review-reader-body" id="review-reader-body" data-reader-body hidden>
     <header class="review-reader-header">
@@ -8,7 +8,7 @@
       <button type="button" class="secondary small-button" data-reader-close>Close</button>
     </header>
     {% if entries %}
-      <div class="review-reader-tabs" role="tablist" aria-label="Attached files">
+      <div class="review-reader-tabs" role="tablist" aria-label="Files">
         {% for entry in entries %}
           <button type="button" role="tab" aria-selected="false" class="review-reader-tab"
             data-reader-source="{{ entry.source.key }}"
@@ -18,7 +18,9 @@
             data-size="{{ entry.source.size_bytes|filesizeformat }}"
             data-base-url="{{ entry.base_url }}"
             data-download-url="{{ entry.download_url }}"
-            data-book-url="{{ entry.book_url }}"
+            data-book-url="{{ entry.book_url }}"{% if entry.position_url %}
+            data-position-url="{{ entry.position_url }}"
+            data-position="{{ entry.position }}"{% endif %}
             data-hint="{{ entry.hint }}">{{ entry.source.label }}</button>
         {% endfor %}
       </div>
@@ -27,7 +29,7 @@
         <p class="muted">Choose a file above to read it.</p>
       </div>
     {% else %}
-      <p class="muted">No files are attached to this review yet.</p>
+      <p class="muted">{{ empty_message }}</p>
     {% endif %}
   </section>
   <noscript>
