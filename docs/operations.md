@@ -163,6 +163,19 @@ When TLS terminates at a trusted reverse proxy, set
 cannot inject `X-Forwarded-Proto`. HSTS preload is optional and should only be
 enabled after its long-lived operational consequences are understood.
 
+### PostgreSQL JIT
+
+The app turns PostgreSQL's JIT compiler off for its own connections: it sends
+`-c jit=off` in the libpq `options` of every connection. The app runs short
+queries, and JIT never made one of them faster. On the review queue it spent
+about 7.6 s compiling the facet query on every page load (#259). Other
+clients of the database keep the server's setting.
+
+Set `BOOK_SCANNER_DATABASE_JIT=true` to leave JIT to the server again. A
+connection pooler in transaction mode (e.g. PgBouncer) may reject startup
+`options`. In that case set `BOOK_SCANNER_DATABASE_JIT=true` and turn JIT off
+for the app's role instead: `ALTER ROLE <role> SET jit = off;`.
+
 ## libreflip scanner deployment
 
 The libreflip scanner (`sans`, a Raspberry Pi) uploads to the device API
