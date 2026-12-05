@@ -19,6 +19,29 @@
   </section>
   <div class="landing-layout">
     <div class="landing-main">
+      {% if continue_reading %}
+        <section class="shelf continue-reading" aria-labelledby="shelf-continue-reading">
+          <div class="section-heading">
+            <h2 id="shelf-continue-reading">Continue reading</h2>
+          </div>
+          <ul class="shelf-row">
+            {% for book in continue_reading %}
+              <li class="shelf-card">
+                <a href="{% url 'library-book-detail' book.id %}?view=html&amp;read={{ book.reading.source_key }}">
+                  {% include "core/_cover_image.html" with book=book size="medium" %}
+                  <span class="shelf-title">{{ book.title }}</span>
+                </a>
+                <span class="shelf-meta">{{ book.reading.file_format|upper }} · {{ book.reading.progress_text }}</span>
+                <progress class="reading-progress" max="100" value="{{ book.reading.percent }}" aria-label="{{ book.title }}: {{ book.reading.percent }}% read">{{ book.reading.percent }}%</progress>
+                <form method="post" action="{% url 'book-reading-forget' book.id %}" class="reading-forget">
+                  {% csrf_token %}
+                  <button type="submit" class="link-button">Remove<span class="visually-hidden"> {{ book.title }} from Continue reading</span></button>
+                </form>
+              </li>
+            {% endfor %}
+          </ul>
+        </section>
+      {% endif %}
       {% for shelf in shelves %}
         <section class="shelf" aria-labelledby="shelf-{{ shelf.id }}">
           <div class="section-heading">

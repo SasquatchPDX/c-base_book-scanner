@@ -186,7 +186,8 @@ becomes the landing page. It has these parts:
 2. **A facet sidebar** showing *global* counts: language, format, genre,
    category, and decade of publication. One click goes to a filtered result
    list.
-3. **Shelves** ("Recently added", "Recently identified from review", and later
+3. **Shelves** (a member's own "Continue reading" first, when they have started
+   books in the browser reader, #260; then "Recently added", "Recently identified from review", and later
    curated or personal shelves). Each is a horizontal row of about 12 covers
    with a "see all" link to the filtered list.
 4. **Browse indexes:** authors A to Z, series A to Z, and later subjects. These

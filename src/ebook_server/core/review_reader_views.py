@@ -1,4 +1,9 @@
-"""Authenticated, read-only preview endpoints for the review-page reader (issue #6)."""
+"""Authenticated, read-only endpoints of the reader panel (#6, #260).
+
+The same views serve two route sets: a review task's files
+(`reviews/<task_id>/reader/<key>/…`) and a library book's readable variants
+(`library/books/<book_id>/reader/<key>/…`). Only the source lookup differs.
+"""
 
 from __future__ import annotations
 
@@ -22,8 +27,9 @@ from django.utils.http import content_disposition_header
 from django.views.decorators.clickjacking import xframe_options_sameorigin
 from django.views.decorators.http import require_GET
 
-from . import review_reader
-from .models import ReviewTask
+from . import library_visibility, review_reader
+from .models import FileVariant, ReviewTask
+from .referenced_files import ReferencedFileError, ensure_reference_intact
 from .review_reader import PreviewUnavailable, ReaderSource
 from .storage_registry import StorageConfigurationError, backend_for_location
 from .view_helpers import _profile_for_request, active_member_required
@@ -34,12 +40,19 @@ _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _STREAM_CHUNK = 64 * 1024
 
 
-def _task_source(
-    request: HttpRequest, task_id: int, source_key: str
+def _source(
+    request: HttpRequest,
+    source_key: str,
+    *,
+    task_id: int | None = None,
+    book_id: int | None = None,
 ) -> ReaderSource | HttpResponse:
+    """The file a reader route names, after the access check of its scope."""
     profile = _profile_for_request(request)
     if profile is None or profile.is_disabled:
         return HttpResponseForbidden()
+    if book_id is not None:
+        return _book_source(book_id, source_key)
     try:
         task = ReviewTask.objects.select_related(
             "import_job__file_variant__storage_location",
@@ -53,6 +66,21 @@ def _task_source(
     source = review_reader.find_source(task, source_key)
     if source is None:
         return HttpResponseNotFound("file not attached to this review")
+    return source
+
+
+def _book_source(book_id: int, source_key: str) -> ReaderSource | HttpResponse:
+    """A readable variant of a library book: the same rule as its download."""
+    if not library_visibility.visible_books().filter(pk=book_id).exists():
+        return HttpResponseNotFound()
+    source = review_reader.find_book_source(book_id, source_key)
+    if source is None:
+        return HttpResponseNotFound("no readable file of this book")
+    variant = FileVariant.objects.select_related("storage_location").get(pk=source.variant_id)
+    try:
+        ensure_reference_intact(variant)
+    except ReferencedFileError:
+        return HttpResponse("file changed or missing on storage", status=409)
     return source
 
 
@@ -119,9 +147,14 @@ def _int_param(request: HttpRequest, name: str) -> int:
 
 @require_GET
 @active_member_required
-def review_reader_file(request: HttpRequest, task_id: int, source_key: str) -> HttpResponseBase:
+def reader_file(
+    request: HttpRequest,
+    source_key: str,
+    task_id: int | None = None,
+    book_id: int | None = None,
+) -> HttpResponseBase:
     """Stream the raw file: inline only for PDF/PNG, otherwise as an attachment."""
-    source = _task_source(request, task_id, source_key)
+    source = _source(request, source_key, task_id=task_id, book_id=book_id)
     if isinstance(source, HttpResponse):
         return source
     stream = _open(source)
@@ -171,9 +204,14 @@ def review_reader_file(request: HttpRequest, task_id: int, source_key: str) -> H
 
 @require_GET
 @active_member_required
-def review_reader_text(request: HttpRequest, task_id: int, source_key: str) -> HttpResponseBase:
+def reader_text(
+    request: HttpRequest,
+    source_key: str,
+    task_id: int | None = None,
+    book_id: int | None = None,
+) -> HttpResponseBase:
     """One page of a server-decoded plain-text file as JSON."""
-    source = _task_source(request, task_id, source_key)
+    source = _source(request, source_key, task_id=task_id, book_id=book_id)
     if isinstance(source, HttpResponse):
         return source
     if source.kind != review_reader.PREVIEW_TEXT:
@@ -198,9 +236,14 @@ def review_reader_text(request: HttpRequest, task_id: int, source_key: str) -> H
 
 @require_GET
 @active_member_required
-def review_reader_parts(request: HttpRequest, task_id: int, source_key: str) -> HttpResponseBase:
+def reader_parts(
+    request: HttpRequest,
+    source_key: str,
+    task_id: int | None = None,
+    book_id: int | None = None,
+) -> HttpResponseBase:
     """The navigable parts of a document (EPUB chapters) or comic (CBZ pages)."""
-    source = _task_source(request, task_id, source_key)
+    source = _source(request, source_key, task_id=task_id, book_id=book_id)
     if isinstance(source, HttpResponse):
         return source
     if source.kind not in {review_reader.PREVIEW_DOCUMENT, review_reader.PREVIEW_IMAGES}:
@@ -227,13 +270,14 @@ def review_reader_parts(request: HttpRequest, task_id: int, source_key: str) -> 
 @require_GET
 @active_member_required
 @xframe_options_sameorigin
-def review_reader_document(
+def reader_document(
     request: HttpRequest,
-    task_id: int,
     source_key: str,
+    task_id: int | None = None,
+    book_id: int | None = None,
 ) -> HttpResponseBase:
     """A sanitized, script-free HTML rendering for the sandboxed preview frame."""
-    source = _task_source(request, task_id, source_key)
+    source = _source(request, source_key, task_id=task_id, book_id=book_id)
     if isinstance(source, HttpResponse):
         return source
     if source.kind != review_reader.PREVIEW_DOCUMENT:
@@ -265,14 +309,15 @@ def review_reader_document(
 
 @require_GET
 @active_member_required
-def review_reader_page_image(
+def reader_page_image(
     request: HttpRequest,
-    task_id: int,
     source_key: str,
     page: int,
+    task_id: int | None = None,
+    book_id: int | None = None,
 ) -> HttpResponseBase:
     """One validated page image from a comic archive."""
-    source = _task_source(request, task_id, source_key)
+    source = _source(request, source_key, task_id=task_id, book_id=book_id)
     if isinstance(source, HttpResponse):
         return source
     if source.kind != review_reader.PREVIEW_IMAGES:
