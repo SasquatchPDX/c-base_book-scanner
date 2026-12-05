@@ -215,6 +215,19 @@ becomes the landing page. It has these parts:
    alphabetical for these scripts. Transliteration and CJK reading order are
    not attempted.
 
+   Duplicate authors (#263): intake creates one `Author` per spelling, so
+   `Author.match_key` (the sort key without punctuation, with runs of initials
+   joined: `tolkien jrr`) groups candidate duplicates on **Duplicate authors**
+   (`/library/authors/duplicates/`, keyset-paginated on the key). Merging is a
+   member's decision, never automatic (`core/author_merge.py`): the book links
+   of the merged records are re-pointed in place, so each book keeps its author
+   order, and the merged records stay with `merged_into` set. They drop out of
+   the index because they have no books, their spellings resolve to the
+   survivor in `resolve_author` (used by every place that creates authors), and
+   `?author_id=` of a merged record shows the survivor's books. Each
+   `AuthorMerge` records the moved and dropped links, so it can be undone while
+   no later merge involves the same authors.
+
 "All books" stays available as the result list with no query, sorted by
 newest. It is something a member chooses, not the landing view.
 

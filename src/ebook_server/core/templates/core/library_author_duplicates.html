@@ -1,0 +1,53 @@
+{% extends "core/base.html" %}
+{% block title %}Duplicate authors · ebooklib{% endblock %}
+{% block content %}
+  <div class="section-heading">
+    <div>
+      <p class="eyebrow">Authors</p>
+      <h1>Duplicate authors</h1>
+    </div>
+  </div>
+  <p class="muted">Authors whose names differ only in order, case, accents, punctuation or spacing of initials. Merging moves all their books to the author you keep; the other spellings keep pointing there. Every merge can be undone from the <a href="{% url 'library-author-merges' %}?view=html">merge history</a>. · <a href="{% url 'library-authors' %}?view=html">Authors A–Z</a></p>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if notice %}<p class="review-notice" role="status">Merged {{ notice.merged_names|join:", " }} into {{ notice.survivor.full_name }}. <a href="{% url 'library-author-merges' %}?view=html">Undo in the merge history</a></p>{% endif %}
+  <form class="hero-search author-search" method="get" role="search">
+    <input type="hidden" name="view" value="html">
+    <label for="duplicate-search">Find duplicates of an author</label>
+    <div class="input-row">
+      <input id="duplicate-search" name="q" type="search" autocomplete="off" value="{{ query }}" maxlength="200" placeholder="Surname or full name">
+      <button type="submit">Search</button>
+    </div>
+  </form>
+  {% for group in groups %}
+    {% with suggested=group.suggested_survivor %}
+    <form method="post" action="{% url 'library-author-merge' %}" class="action-panel duplicate-group">
+      {% csrf_token %}
+      <fieldset>
+        <legend>{{ suggested.display_name }}</legend>
+        <table class="duplicate-members">
+          <thead><tr><th scope="col">Keep</th><th scope="col">Merge</th><th scope="col">Name as stored</th><th scope="col">Books</th></tr></thead>
+          <tbody>
+            {% for member in group.members %}
+              <tr>
+                <td><input type="radio" name="survivor" value="{{ member.id }}" aria-label="Keep {{ member.name }}"{% if member.id == suggested.id %} checked{% endif %} required></td>
+                <td><input type="checkbox" name="author" value="{{ member.id }}" aria-label="Merge {{ member.name }}" checked></td>
+                <td><a href="{% url 'library-books' %}?view=html&amp;author_id={{ member.id }}">{{ member.name }}</a></td>
+                <td>{{ member.book_count }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </fieldset>
+      <button type="submit">Merge</button>
+    </form>
+    {% endwith %}
+  {% empty %}
+    <p class="empty-state">{% if query %}No duplicate authors match “{{ query }}”.{% else %}No duplicate authors found.{% endif %}</p>
+  {% endfor %}
+  {% if after or next_url %}
+    <nav class="pagination" aria-label="Pagination">
+      {% if after %}<a href="?view=html{% if query %}&amp;q={{ query|urlencode }}{% endif %}">First page</a>{% endif %}
+      {% if next_url %}<a href="{{ next_url }}" rel="next">Next</a>{% endif %}
+    </nav>
+  {% endif %}
+{% endblock %}

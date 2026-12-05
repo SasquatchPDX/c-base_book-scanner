@@ -6,6 +6,7 @@ from django.urls import path, register_converter
 from django.views.generic import RedirectView
 
 from . import (
+    author_merge_views,
     book_metadata_views,
     contributions_views,
     health_views,
@@ -32,6 +33,26 @@ urlpatterns = [
     path("library/intake/", intake_views.intake_progress_view, name="intake-progress"),
     path("library/books/", library_views.library_books, name="library-books"),
     path("library/authors/", library_views.library_authors, name="library-authors"),
+    path(
+        "library/authors/duplicates/",
+        author_merge_views.author_duplicates,
+        name="library-author-duplicates",
+    ),
+    path(
+        "library/authors/merge/",
+        author_merge_views.author_merge_create,
+        name="library-author-merge",
+    ),
+    path(
+        "library/authors/merges/",
+        author_merge_views.author_merge_history,
+        name="library-author-merges",
+    ),
+    path(
+        "library/authors/merges/<int:merge_id>/undo/",
+        author_merge_views.author_merge_undo,
+        name="library-author-merge-undo",
+    ),
     path(
         "library/covers/<str:sha256>/<slug:size>.webp",
         library_views.library_cover_thumbnail,
