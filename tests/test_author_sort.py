@@ -49,7 +49,15 @@ def test_split_name(full_name: str, surname: str, given: str) -> None:
         ("Ludwig van Beethoven", "van beethoven ludwig", "V"),
         ("[Anonymus AC03112479]", "[anonymus ac03112479]", "#"),
         ("1001 Nights", "1001 nights", "#"),
-        ("Фёдор Достоевский", "достоевскии федор", "#"),
+        ("Фёдор Достоевский", "достоевскии федор", "Д"),
+        ("Ёлкин", "елкин", "Е"),
+        ("Νίκος Καζαντζάκης", "καζαντζακησ νικοσ", "Κ"),
+        ("Οδυσσέας Ελύτης", "ελυτησ οδυσσεασ", "Ε"),
+        ("Ελυτης", "ελυτησ", "Ε"),
+        ("שמואל יוסף עגנון", "עגנון שמואל יוסף", "ע"),
+        ("نجيب محفوظ", "محفوظ نجيب", "م"),
+        ("أحمد", "احمد", "ا"),
+        ("村上春樹", "村上春樹", "#"),
         ("", "", "#"),
     ],
 )
@@ -78,3 +86,65 @@ def test_author_save_keeps_the_sort_key_in_step() -> None:
     author.save(update_fields=["full_name"])
     author.refresh_from_db()
     assert (author.sort_name, author.sort_letter) == ("zola emile", "Z")
+
+
+@pytest.mark.parametrize(
+    ("sort_name", "letter"),
+    [
+        ("ךלב", "כ"),  # Hebrew final forms file under their base letter
+        ("ײַ", "י"),
+        ("ٱبن", "ا"),  # alef wasla
+        ("کریمی", "ك"),  # Persian kaf
+        ("ⲁⲃ", "#"),  # Coptic has no letters of its own
+        ("ж", "Ж"),
+        ("ґ", "Ґ"),
+    ],
+)
+def test_index_letter_forms(sort_name: str, letter: str) -> None:
+    assert author_sort.index_letter(sort_name) == letter
+
+
+@pytest.mark.parametrize(
+    ("value", "letter"),
+    [
+        ("m", "M"),
+        ("MX", "M"),
+        (" É ", "E"),
+        ("д", "Д"),
+        ("ё", "Е"),
+        ("σ", "Σ"),
+        ("ά", "Α"),
+        ("#", "#"),
+        ("%23", ""),
+        ("1", ""),
+        ("漢", ""),
+        ("", ""),
+    ],
+)
+def test_parse_letter(value: str, letter: str) -> None:
+    assert author_sort.parse_letter(value) == letter
+
+
+def test_letter_rows_add_one_row_per_present_script_in_alphabetical_order() -> None:
+    rows = author_sort.letter_rows(["Д", "A", "Σ", "Б", "#", "Б", "ب", "ا", "漢"])
+
+    assert [(row.label, row.rtl) for row in rows] == [
+        ("Latin", False),
+        ("Cyrillic", False),
+        ("Greek", False),
+        ("Arabic", True),
+    ]
+    assert rows[0].letters == author_sort.INDEX_LETTERS
+    assert rows[1].letters == ("Б", "Д")
+    assert rows[2].letters == ("Σ",)
+    assert rows[3].letters == ("ا", "ب")
+
+
+def test_letter_rows_without_other_scripts_is_the_latin_row() -> None:
+    assert [row.label for row in author_sort.letter_rows(["A", "#"])] == ["Latin"]
+
+
+@pytest.mark.django_db
+def test_author_save_files_non_latin_names_under_their_letter() -> None:
+    author = Author.objects.create(full_name="Фёдор Достоевский")
+    assert author.sort_letter == "Д"

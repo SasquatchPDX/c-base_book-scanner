@@ -197,11 +197,23 @@ becomes the landing page. It has these parts:
    accent-insensitively: `Author.sort_name` stores a folded "surname given
    names" key (rules in `core/author_sort.py`: "Last, First" as written,
    otherwise the last word plus lowercase particles such as `van`), and
-   `Author.sort_letter` its letter (`A`-`Z`, or `#` for digits, symbols and
-   non-Latin scripts). Pages are keyset-paginated on `(sort_name, id)`; a
-   letter is a filter on `sort_letter`, and the page has a name search in which
-   every token must match. Names are listed as "Surname, Given"; the stored
-   name is never changed.
+   `Author.sort_letter` its letter. Pages are keyset-paginated on
+   `(sort_name, id)`; a letter is a filter on `sort_letter`, and the page has a
+   name search in which every token must match. Names are listed as "Surname,
+   Given"; the stored name is never changed.
+
+   Letters (#261): Latin names are filed under `A`-`Z`. Cyrillic, Greek, Hebrew
+   and Arabic names are filed under the first letter of their own script, after
+   folding (`Ё` under `Е`, `Ά` under `Α`, `أ` under `ا`, Hebrew final forms
+   under their base letter). Everything else (digits, symbols, CJK and other
+   scripts) goes under `#`. The letter bar always shows `A`-`Z` and `#`, plus
+   one row per script with the letters that have authors with books, found by
+   a single loose index scan over `(sort_letter, sort_name, id)`
+   (`search.author_index_letters`). Hebrew and Arabic rows run right to left.
+   `?letter=` accepts any case or accent of an index letter (`д`, `é`). Within
+   a non-Latin letter names sort by code point of the folded key, which is
+   alphabetical for these scripts. Transliteration and CJK reading order are
+   not attempted.
 
 "All books" stays available as the result list with no query, sorted by
 newest. It is something a member chooses, not the landing view.

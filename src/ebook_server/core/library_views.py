@@ -228,7 +228,7 @@ def _library_landing_context() -> dict[str, Any]:
         "book_count_display": f"{total:,}",
         "facet_groups": _facet_links(facets),
         "shelves": [shelf for shelf in shelves if shelf["books"]],
-        "letters": AUTHOR_INDEX_LETTERS,
+        "letter_rows": author_sort.letter_rows(search.author_index_letters()),
     }
 
 
@@ -273,7 +273,6 @@ def _cover_image_payload(book: Book) -> dict[str, Any] | None:
     }
 
 
-AUTHOR_INDEX_LETTERS: Final = author_sort.INDEX_LETTERS
 AUTHOR_INDEX_PAGE_SIZE: Final = 60
 AUTHOR_SEARCH_MAX_LENGTH: Final = 200
 
@@ -283,16 +282,15 @@ AUTHOR_SEARCH_MAX_LENGTH: Final = 200
 def library_authors(request: HttpRequest) -> HttpResponseBase:
     """Author A-Z index (#28 Q1, #257): authors with books, by surname, keyset-paginated.
 
-    `letter` ("A"-"Z" or "#") lists only the authors filed under it; `q` searches
-    names (every token must match, case- and accent-insensitively). Both stay in the
-    previous/next links.
+    `letter` ("A"-"Z", a Cyrillic, Greek, Hebrew or Arabic letter (#261), or "#")
+    lists only the authors filed under it; `q` searches names (every token must
+    match, case- and accent-insensitively). Both stay in the previous/next links.
+    The letter bar lists the non-Latin letters that have authors.
     """
     profile = _active_library_profile(request)
     if profile is None:
         return HttpResponseForbidden()
-    letter = request.GET.get("letter", "").strip()[:1].upper()
-    if letter not in AUTHOR_INDEX_LETTERS:
-        letter = ""
+    letter = author_sort.parse_letter(request.GET.get("letter", ""))
     query = " ".join(request.GET.get("q", "").split())[:AUTHOR_SEARCH_MAX_LENGTH]
     page_size = min(_as_positive_int(request.GET.get("page_size"), AUTHOR_INDEX_PAGE_SIZE), 200)
     try:
@@ -304,6 +302,7 @@ def library_authors(request: HttpRequest) -> HttpResponseBase:
         )
     except search.InvalidCursorError:
         return JsonResponse({"detail": "invalid_cursor"}, status=400)
+    present_letters = search.author_index_letters()
 
     def page_url(cursor: str | None) -> str | None:
         if not cursor:
@@ -326,7 +325,7 @@ def library_authors(request: HttpRequest) -> HttpResponseBase:
             {
                 "authors": page.authors,
                 "letter": letter,
-                "letters": AUTHOR_INDEX_LETTERS,
+                "letter_rows": author_sort.letter_rows(present_letters),
                 "query": query,
                 "next_url": page_url(page.next_cursor),
                 "previous_url": page_url(page.previous_cursor),
@@ -346,6 +345,7 @@ def library_authors(request: HttpRequest) -> HttpResponseBase:
             ],
             "next_cursor": page.next_cursor,
             "previous_cursor": page.previous_cursor,
+            "letters": present_letters,
         }
     )
 

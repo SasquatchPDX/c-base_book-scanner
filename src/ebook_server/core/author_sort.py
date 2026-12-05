@@ -16,6 +16,10 @@ Surname rules:
 - a single word, or a name that does not start with a letter ("[Anonymus 1234]"), is
   taken whole.
 
+Index letters (#261): Latin names are filed under A-Z; Cyrillic, Greek, Hebrew and
+Arabic names under the first letter of their own script (after folding, so Ё is filed
+under Е); everything else, CJK included, under "#".
+
 This is a heuristic for a sort key: names that are not people are occasionally
 misjudged, and the displayed name is never changed.
 """
@@ -23,6 +27,7 @@ misjudged, and the displayed name is never changed.
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Final
 
@@ -40,9 +45,48 @@ COMPOUND_PARTICLE_LEADS: Final = frozenset({"von", "van", "de"})
 
 NAME_SUFFIXES: Final = frozenset({"jr", "sr", "jun", "sen", "ii", "iii", "iv"})
 
-# Index letters: A-Z, and "#" for everything else (digits, punctuation, non-Latin scripts).
+# Index letters: A-Z, the letters of the non-Latin scripts below (#261), and "#" for
+# everything else (digits, punctuation, scripts without letters of their own, e.g. CJK).
 OTHER_LETTER: Final = "#"
-INDEX_LETTERS: Final = (*"ABCDEFGHIJKLMNOPQRSTUVWXYZ", OTHER_LETTER)
+LATIN_LETTERS: Final = tuple("ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+INDEX_LETTERS: Final = (*LATIN_LETTERS, OTHER_LETTER)  # always shown in the letter bar
+
+
+@dataclass(frozen=True)
+class Script:
+    name: str  # Unicode character-name prefix, also the label of the letter-bar row
+    rtl: bool = False
+
+
+# Scripts whose letters get index letters of their own (#261), in letter-bar order.
+# A letter belongs to a script when its Unicode name starts with the script's name
+# ("CYRILLIC SMALL LETTER DE"), so the extended letters of each block count as well.
+LETTER_SCRIPTS: Final = (
+    Script("Cyrillic"),
+    Script("Greek"),
+    Script("Hebrew", rtl=True),
+    Script("Arabic", rtl=True),
+)
+
+# Letter forms filed under another letter of their script. Folding has already
+# removed accents (Ё -> Е, Ά -> Α, أ -> ا) and casefolded final sigma.
+_INDEX_LETTER_FORMS: Final = str.maketrans(
+    {
+        # Hebrew final forms and Yiddish ligatures.
+        "ך": "כ",
+        "ם": "מ",
+        "ן": "נ",
+        "ף": "פ",
+        "ץ": "צ",
+        "װ": "ו",
+        "ױ": "ו",
+        "ײ": "י",
+        # Arabic alef wasla, and the Persian forms of kaf and yeh.
+        "ٱ": "ا",
+        "ک": "ك",
+        "ی": "ي",
+    }
+)
 
 SORT_NAME_MAX_LENGTH: Final = 320
 
@@ -150,10 +194,65 @@ def author_sort_name(full_name: str) -> str:
     return sort_fold(f"{split.surname} {split.given}")[:SORT_NAME_MAX_LENGTH]
 
 
+def letter_script(letter: str) -> Script | None:
+    """The non-Latin script of a single letter, if it has index letters of its own."""
+    if not letter.isalpha():
+        return None
+    name = unicodedata.name(letter, "")
+    for script in LETTER_SCRIPTS:
+        if name.startswith(f"{script.name.upper()} "):
+            return script
+    return None
+
+
 def index_letter(sort_name: str) -> str:
-    """The A-Z index letter of a sort key, or "#" when it does not start with a-z."""
+    """The index letter of a sort key: "A"-"Z", a letter of a script in
+    `LETTER_SCRIPTS` ("Д", "Σ", "א", "ب"), or "#" for anything else."""
     first = sort_name[:1]
-    return first.upper() if "a" <= first <= "z" else OTHER_LETTER
+    if "a" <= first <= "z":
+        return first.upper()
+    first = first.translate(_INDEX_LETTER_FORMS)
+    if len(first) != 1 or letter_script(first) is None:
+        return OTHER_LETTER
+    upper = first.upper()
+    return upper if len(upper) == 1 else first
+
+
+def parse_letter(value: str) -> str:
+    """The index letter a `?letter=` value asks for, or "" when it is not one.
+
+    Case and accents do not matter ("m", "д", "ё" and "É" give "M", "Д", "Е", "E");
+    only the first character counts, as before #261.
+    """
+    first = value.strip()[:1]
+    if first == OTHER_LETTER:
+        return OTHER_LETTER
+    letter = index_letter(sort_fold(first))
+    return "" if letter == OTHER_LETTER else letter
+
+
+@dataclass(frozen=True)
+class LetterRow:
+    label: str
+    letters: tuple[str, ...]
+    rtl: bool = False
+
+
+def letter_rows(present: Iterable[str]) -> list[LetterRow]:
+    """The rows of the letter bar: A-Z and "#" always, then one row per script with
+    the letters in `present` (the index letters that have authors), in code-point
+    order, which is the alphabetical order of these scripts."""
+    rows = [LetterRow("Latin", INDEX_LETTERS)]
+    by_script: dict[str, list[str]] = {}
+    for letter in present:
+        if len(letter) == 1 and letter not in INDEX_LETTERS:
+            script = letter_script(letter)
+            if script is not None:
+                by_script.setdefault(script.name, []).append(letter)
+    for script in LETTER_SCRIPTS:
+        if letters := by_script.get(script.name):
+            rows.append(LetterRow(script.name, tuple(sorted(set(letters))), script.rtl))
+    return rows
 
 
 def search_tokens(query: str) -> list[str]:

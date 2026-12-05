@@ -42,9 +42,7 @@
       {% endfor %}
       <section class="author-index-teaser" aria-labelledby="author-index-heading">
         <h2 id="author-index-heading">Authors A–Z</h2>
-        <nav aria-label="Authors by first letter" class="letter-nav">
-          {% for letter in letters %}<a href="{% url 'library-authors' %}?view=html&amp;letter={{ letter }}">{{ letter }}</a>{% endfor %}
-        </nav>
+        {% include "core/_letter_bar.html" with label="Authors by first letter" letter="" %}
       </section>
     </div>
     <aside class="landing-sidebar">

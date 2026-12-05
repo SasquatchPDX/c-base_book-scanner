@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import timedelta
 from html import unescape
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import pytest
 from django.core.cache import cache
@@ -468,7 +468,8 @@ def test_author_index_sorts_by_surname_ignoring_case_and_accents() -> None:
     assert _walk(client, letter="F") == ["c.s. forester"]
     assert _walk(client, letter="L") == ["Ada Lovelace", "Lovelace, Ada"]
     assert _walk(client, letter="V") == ["Ludwig van Beethoven", "von Kieseritzky"]
-    assert set(_walk(client, letter="#")) == {"[Anonymus AC03112479]", "Фёдор Достоевский"}
+    assert _walk(client, letter="#") == ["[Anonymus AC03112479]"]
+    assert _walk(client, letter="Д") == ["Фёдор Достоевский"]
 
     payload = _author_page(client, letter="L")
     assert [item["display_name"] for item in payload["items"]] == [
@@ -515,7 +516,68 @@ def test_author_index_html_links_to_filtered_book_list() -> None:
     assert "Lovelace" not in page  # another letter
     assert "Orphan Author" not in page
     assert 'aria-current="true">B</a>' in page
-    assert 'href="?view=html&amp;letter=%23"' in page
+    assert 'href="/library/authors/?view=html&amp;letter=%23"' in page
+
+
+@pytest.mark.django_db
+def test_author_index_files_non_latin_scripts_under_their_own_letters() -> None:
+    _with_book(
+        "Фёдор Достоевский",
+        "Фазиль Искандер",
+        "Михаил Булгаков",
+        "Ёлкин",
+        "Νίκος Καζαντζάκης",
+        "Οδυσσέας Ελύτης",
+        "שמואל יוסף עגנון",
+        "نجيب محفوظ",
+        "村上春樹",
+        "1001 Nights",
+        "Ada Lovelace",
+    )
+    Author.objects.create(full_name="Ζωή Χωρίς Βιβλία")  # no books: no letter
+    client, _profile = _client()
+
+    assert _walk(client, letter="Д") == ["Фёдор Достоевский"]
+    assert _walk(client, letter="д") == ["Фёдор Достоевский"]
+    assert _walk(client, letter="Е") == ["Ёлкин"]
+    assert _walk(client, letter="ё") == ["Ёлкин"]
+    assert _walk(client, letter="Κ") == ["Νίκος Καζαντζάκης"]
+    assert _walk(client, letter="Ε") == ["Οδυσσέας Ελύτης"]
+    assert _walk(client, letter="ע") == ["שמואל יוסף עגנון"]
+    assert _walk(client, letter="م") == ["نجيب محفوظ"]
+    assert sorted(_walk(client, letter="#")) == ["1001 Nights", "村上春樹"]
+    # Paging stays inside the letter.
+    assert _walk(client, letter="Б", page_size=1) == ["Михаил Булгаков"]
+    assert _walk(client, letter="И", page_size=1) == ["Фазиль Искандер"]
+    # Not an index letter: ignored, as before.
+    assert len(_walk(client, letter="漢")) == 11
+
+    payload = _author_page(client)
+    assert set(payload["letters"]) == {"#", "L", "Б", "Д", "Е", "И", "Ε", "Κ", "ע", "م"}
+
+    page = client.get("/library/authors/", {"view": "html", "letter": "Д"}).content.decode()
+    assert '<div class="letter-nav" role="group" aria-label="Cyrillic">' in page
+    assert 'aria-current="true">Д</a>' in page
+    assert 'role="group" aria-label="Greek">' in page
+    assert 'role="group" aria-label="Hebrew" dir="rtl">' in page
+    assert 'role="group" aria-label="Arabic" dir="rtl">' in page
+    assert ">Β</a>" not in page  # only authors without books
+    assert ">Ж</a>" not in page  # no author at all
+    assert f'href="/library/authors/?view=html&amp;letter={quote("Д")}"' in page
+
+    landing = client.get("/library/", headers=HTML).content.decode()
+    assert 'role="group" aria-label="Cyrillic">' in landing
+
+
+@pytest.mark.django_db
+def test_author_index_letter_bar_is_latin_only_without_other_scripts() -> None:
+    _library()
+    client, _profile = _client()
+
+    page = client.get("/library/authors/", {"view": "html"}).content.decode()
+
+    assert 'role="group"' not in page
+    assert ">Z</a>" in page and 'aria-label="Other: digits, symbols and other scripts"' in page
 
 
 @pytest.mark.django_db
@@ -532,7 +594,7 @@ def test_author_index_query_count_is_independent_of_page_size() -> None:
     with CaptureQueriesContext(connection) as large:
         client.get("/library/authors/", {"page_size": "40", "view": "html"})
 
-    assert len(small) == len(large) <= 6
+    assert len(small) == len(large) <= 7  # +1: the letters present (#261)
 
 
 @pytest.mark.django_db

@@ -1545,6 +1545,37 @@ class AuthorIndexPage:
     previous_cursor: str | None
 
 
+def author_index_letters() -> list[str]:
+    """The index letters that have at least one author with books (#261), in one query.
+
+    A loose index scan over the `(sort_letter, sort_name, id)` index: each step of the
+    recursive query looks up the next larger letter, so it costs one index probe per
+    letter that is present, however many authors there are.
+    """
+    author_table = connection.ops.quote_name(Author._meta.db_table)
+    link_table = connection.ops.quote_name(Book.authors.through._meta.db_table)
+    with_books = f"EXISTS (SELECT 1 FROM {link_table} l WHERE l.author_id = a.id)"
+    sql = f"""
+        WITH RECURSIVE present(letter) AS (
+            SELECT * FROM (
+                SELECT a.sort_letter FROM {author_table} a
+                WHERE {with_books} ORDER BY a.sort_letter LIMIT 1
+            ) AS first_letter
+            UNION ALL
+            SELECT (
+                SELECT a.sort_letter FROM {author_table} a
+                WHERE a.sort_letter > present.letter AND {with_books}
+                ORDER BY a.sort_letter LIMIT 1
+            )
+            FROM present WHERE present.letter IS NOT NULL
+        )
+        SELECT letter FROM present WHERE letter IS NOT NULL
+    """  # noqa: S608 - only quoted table names are interpolated
+    with connection.cursor() as cursor:
+        cursor.execute(sql)
+        return [row[0] for row in cursor.fetchall()]
+
+
 def author_index_page(
     *, letter: str = "", query: str = "", cursor: str = "", page_size: int = 50
 ) -> AuthorIndexPage:
@@ -1553,9 +1584,9 @@ def author_index_page(
     Keyset-paginated on `(sort_name, id)` (#257): the folded "surname given names"
     key, so the order ignores case and accents and files authors by surname. Every
     page costs the same, also within a letter, which is a filter on the stored
-    `sort_letter` ("A"-"Z" or "#"), served by the `(sort_letter, sort_name, id)`
-    index. `query` keeps the authors whose sort key contains every token of it, in
-    any order. Raises `InvalidCursorError` for a tampered cursor.
+    `sort_letter` ("A"-"Z", a letter of another script, or "#"), served by the
+    `(sort_letter, sort_name, id)` index. `query` keeps the authors whose sort key
+    contains every token of it, in any order. Raises `InvalidCursorError` for a tampered cursor.
     """
     authors = Author.objects.filter(
         Exists(Book.authors.through.objects.filter(author_id=OuterRef("pk")))
