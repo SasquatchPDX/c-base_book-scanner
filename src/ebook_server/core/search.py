@@ -1469,16 +1469,30 @@ def total_books() -> int:
     return int(total)
 
 
-def newest_book_ids(*, limit: int, language: str = "") -> list[int]:
-    """Ids of the newest books ("Recently added", "New in <language>"), one query.
+def newest_book_ids(*, limit: int, language: str = "", covers_first: bool = False) -> list[int]:
+    """Ids of the newest books ("Recently added", "New in <language>").
 
     "Recently added" means the Book was created recently, not that a variant was
-    added (#28 Q4). Both paths walk a `created_at` index backwards.
+    added (#28 Q4). Both paths walk a `created_at` index backwards. With
+    `covers_first` the newest books that have a front cover come first (a shelf is
+    a row of covers) and the newest books without one fill the remaining places,
+    so a library whose covers are missing or still being extracted never shows
+    empty shelves (#267). That costs two queries, whatever the library holds.
     """
+    if not covers_first:
+        return _newest_ids(limit=limit, language=language, has_cover=None)
+    covered = _newest_ids(limit=limit, language=language, has_cover=True)
+    uncovered = _newest_ids(limit=limit, language=language, has_cover=False)
+    return [*covered, *uncovered][:limit]
+
+
+def _newest_ids(*, limit: int, language: str, has_cover: bool | None) -> list[int]:
     if connection.vendor == "postgresql" and search_index_ready():
         documents = BookSearchDocument.objects.all()
         if language:
             documents = documents.filter(language=fold(language))
+        if has_cover is not None:
+            documents = documents.filter(has_cover=has_cover)
         return list(
             documents.order_by("-book_created_at", "-book_id").values_list("book_id", flat=True)[
                 :limit
@@ -1487,37 +1501,9 @@ def newest_book_ids(*, limit: int, language: str = "") -> list[int]:
     books = library_visibility.visible_books()
     if language:
         books = books.filter(language__iexact=language)
+    if has_cover is not None:
+        books = books.filter(front_cover__isnull=not has_cover)
     return list(books.order_by("-created_at", "-id").values_list("id", flat=True)[:limit])
-
-
-_IDENTIFYING_DECISIONS: Final = (
-    "accept_candidate",
-    "manual_entry",
-    "merged_book",
-)
-
-
-def recently_identified_book_ids(*, limit: int) -> list[int]:
-    """Books most recently resolved through manual review, newest decision first."""
-    from .models import ReviewTask
-
-    rows = (
-        ReviewTask.objects.filter(
-            state=ReviewTask.State.RESOLVED,
-            decision__in=_IDENTIFYING_DECISIONS,
-            resolved_book__isnull=False,
-            decided_at__isnull=False,
-        )
-        .order_by("-decided_at", "-id")
-        .values_list("resolved_book_id", flat=True)[: limit * 4]
-    )
-    unique: list[int] = []
-    for book_id in rows:
-        if book_id is not None and book_id not in unique:
-            unique.append(book_id)
-        if len(unique) == limit:
-            break
-    return unique
 
 
 # ------------------------------------------------------------- author index

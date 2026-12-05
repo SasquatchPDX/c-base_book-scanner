@@ -7,9 +7,12 @@
     <title>{% block title %}ebooklib{% endblock %}</title>
     <link rel="stylesheet" href="{% static 'core/app.css' %}">
     <link rel="stylesheet" href="{% static 'core/theme.css' %}">
+    <link rel="icon" href="{% static 'core/favicon.svg' %}" type="image/svg+xml">
+    <link rel="icon" href="{% static 'core/favicon-32.png' %}" type="image/png" sizes="32x32">
+    <link rel="apple-touch-icon" href="{% static 'core/apple-touch-icon.png' %}">
     {% block head %}{% endblock %}
   </head>
-  <body>
+  <body class="site-body">
     <a class="skip-link" href="#main-content">Skip to content</a>
     <header class="site-header">
       <a class="brand" href="{% url 'library-home' %}?view=html">ebooklib</a>
@@ -37,7 +40,7 @@
     </main>
     {% block body_extra %}{% endblock %}
     <footer>
-      Originals preserved · derived artifacts retain provenance
+      <div class="footer-inner">ebooklib · c-base</div>
     </footer>
   </body>
 </html>

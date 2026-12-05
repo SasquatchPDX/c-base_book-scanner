@@ -119,6 +119,7 @@ pandoc \
   --metadata author="Ada Digital" \
   --metadata lang=en-US \
   --metadata publisher="Ada Digital Self-Publishing" \
+  --epub-cover-image "${book_scanner_project_root}/tests/fixtures/browser-digital-library-cover.png" \
   --output "${book_scanner_browser_epub}"
 export BOOK_SCANNER_BROWSER_EPUB_FIXTURE="${book_scanner_browser_epub}"
 export BOOK_SCANNER_BROWSER_TIED_EPUB="${book_scanner_storage_root}/Browser Edition Twins.epub"

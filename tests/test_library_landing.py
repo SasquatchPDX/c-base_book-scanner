@@ -29,8 +29,6 @@ from ebook_server.core.models import (
     CoverImage,
     FileVariant,
     Genre,
-    ImportJob,
-    ReviewTask,
     StorageLocation,
     get_or_create_profile,
 )
@@ -166,19 +164,38 @@ def test_landing_page_is_search_first_with_shelves_facets_and_author_index() -> 
     assert 'role="search"' in page
     assert 'name="q"' in page and 'action="/library/books/"' in page
     assert "Recently added" in page
-    # Newest first; the newest book leads the shelf.
+    # Books with a front cover first, newest first (Gears, Charming Dances,
+    # Analytical Engines); the newest books without a cover fill the rest (#267).
     recent = page.split('id="shelf-recently-added"', 1)[1].split("</section>", 1)[0]
-    assert recent.index("Isolated") < recent.index("Hello Machines") < recent.index("Analytical")
-    # Only identified-through-review books get the second shelf; none yet.
-    assert "Recently identified" not in page
-    # "New in <language>" skips the most common language (en: 4 books).
+    order = [
+        "Gears",
+        "Charming Dances",
+        "Analytical",
+        "Isolated",
+        "Hello Machines",
+        "Fables",
+        "Elfen und Bytes",
+        "Dragons of Code",
+        "Bits and Bytes",
+    ]
+    assert [recent.index(title) for title in order] == sorted(
+        recent.index(title) for title in order
+    )
+    # "New in <language>" skips the most common language (en: 4 books). No French
+    # book has a cover, so that shelf shows the French books with placeholders.
     assert "New in DE" in page and "New in FR" in page and "New in EN" not in page
+    german = page.split('id="shelf-new-in-de"', 1)[1].split("</section>", 1)[0]
+    assert german.index("Gears") < german.index("Charming Dances") < german.index("Elfen")
+    french = page.split('id="shelf-new-in-fr"', 1)[1].split("</section>", 1)[0]
+    assert french.index("Hello Machines") < french.index("Fables")
+    assert "cover-placeholder" in french
     assert "Authors A–Z" in page and "/library/authors/?view=html&amp;letter=M" in page
 
     hrefs = _facet_hrefs(page)
     assert parse_qs(hrefs["EPUB"]) == {"view": ["html"], "format": ["epub"]}
     assert parse_qs(hrefs["Fantasy"])["genre_id"] == [str(data["fantasy"].pk)]
-    assert parse_qs(hrefs["Computing"])["category_id"] == [str(data["computing"].pk)]
+    # Categories are not offered in the landing sidebar.
+    assert "Computing" not in hrefs
     assert parse_qs(hrefs["Bob Byte"])["author_id"] == [str(data["bob"].pk)]
     assert parse_qs(hrefs["1990s"])["decade"] == ["1990"]
     assert parse_qs(hrefs["With cover"])["has_cover"] == ["1"]
@@ -282,38 +299,6 @@ def test_browse_list_shows_removable_filter_chips_and_keeps_exact_filters() -> N
 
 
 @pytest.mark.django_db
-def test_recently_identified_shelf_lists_books_resolved_in_review() -> None:
-    data = _library()
-    client, profile = _client()
-    now = timezone.now()
-    for minutes, book in ((5, data["books"][0]), (1, data["books"][2])):
-        job = ImportJob.objects.create(
-            source_type=ImportJob.SourceType.UPLOAD,
-            state=ImportJob.State.COMPLETE,
-            uploader=profile.user,
-            source_path="/staging/x.epub",
-            original_filename="x.epub",
-            normalized_filename="x.epub",
-            detected_format="epub",
-            mime_type="application/epub+zip",
-        )
-        ReviewTask.objects.create(
-            import_job=job,
-            source_filename="x.epub",
-            state=ReviewTask.State.RESOLVED,
-            decision=ReviewTask.Decision.ACCEPT_CANDIDATE,
-            resolved_book=book,
-            decided_at=now - timedelta(minutes=minutes),
-        )
-
-    page = client.get("/library/", headers=HTML).content.decode()
-
-    shelf = page.split('id="shelf-recently-identified"', 1)[1].split("</section>", 1)[0]
-    assert shelf.index("Charming Dances") < shelf.index("Analytical Engines")
-    assert "Bits and Bytes" not in shelf
-
-
-@pytest.mark.django_db
 def test_empty_library_landing_hides_facets_and_invites_uploads() -> None:
     client, _profile = _client()
 
@@ -321,6 +306,38 @@ def test_empty_library_landing_hides_facets_and_invites_uploads() -> None:
 
     assert "The collection is empty" in page
     assert "facet-sidebar" not in page
+
+
+@pytest.mark.django_db
+def test_library_without_any_cover_still_shows_its_books_on_the_shelves() -> None:
+    """#267: covers missing or still being extracted never empty the start page."""
+    for index in range(3):
+        Book.objects.create(title=f"Coverless {index}", language="en")
+    client, _profile = _client()
+
+    page = client.get("/library/", headers=HTML).content.decode()
+
+    assert "The collection is empty" not in page
+    recent = page.split('id="shelf-recently-added"', 1)[1].split("</section>", 1)[0]
+    assert all(f"Coverless {index}" in recent for index in range(3))
+    assert recent.count("cover-placeholder") == 3
+
+
+@pytest.mark.django_db
+def test_covers_first_fills_a_shelf_up_to_its_size() -> None:
+    now = timezone.now()
+    created = []
+    for index in range(5):
+        book = Book.objects.create(title=f"Book {index}")
+        Book.objects.filter(pk=book.pk).update(created_at=now - timedelta(hours=10 - index))
+        created.append(book)
+    _cover(created[0])
+    _cover(created[2])
+
+    ids = search.newest_book_ids(limit=4, covers_first=True)
+
+    assert ids == [created[2].pk, created[0].pk, created[4].pk, created[3].pk]
+    assert search.newest_book_ids(limit=4) == [book.pk for book in reversed(created)][:4]
 
 
 @pytest.mark.django_db
@@ -655,7 +672,7 @@ def test_seed_synthetic_library_builds_a_browsable_library(
     assert CoverThumbnail.objects.count() == 2 * Book.objects.exclude(front_cover=None).count()
     client, _profile = _client()
     page = client.get("/library/", headers=HTML).content.decode()
-    assert "Recently identified" in page and "/library/covers/" in page
+    assert "Recently added" in page and "/library/covers/" in page
 
     monkeypatch.setattr(app_settings, "environment", "production")
     with pytest.raises(CommandError):
