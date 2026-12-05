@@ -11,6 +11,7 @@ from django.db.models import (
     BooleanField,
     Case,
     Count,
+    DecimalField,
     F,
     Func,
     OuterRef,
@@ -181,17 +182,31 @@ def filters_active(filters: dict[str, Any]) -> bool:
     return any(value is not None and value != "" for key, value in filters.items() if key != "sort")
 
 
-def _candidates() -> Any:
-    return MetadataCandidate.objects.filter(
-        _matching_source(), superseded_at__isnull=True
-    ).order_by(
-        "-score",
-        "id",
+def _ranked_score(offset: int) -> Case:
+    """The score of the task's `offset`-th best current candidate (#259).
+
+    Same source rule as `metadata_search.current_candidates`: the import job's
+    candidates, else the scan job's. One subquery per source instead of an OR, so
+    each is a single probe of the `(import_job, score)` / `(scan_job, score)` index;
+    with the OR, PostgreSQL ran a BitmapOr per task and row and the facet query
+    took seconds.
+    """
+
+    def ranked(source: str) -> Subquery:
+        candidates = MetadataCandidate.objects.filter(
+            **{source: OuterRef(source)}, superseded_at__isnull=True
+        ).order_by("-score", "id")
+        return Subquery(candidates.values("score")[offset : offset + 1])
+
+    return Case(
+        When(import_job__isnull=False, then=ranked("import_job")),
+        default=ranked("scan_job"),
+        output_field=DecimalField(max_digits=5, decimal_places=2),
     )
 
 
 def with_top_score(tasks: Any) -> Any:
-    return tasks.alias(top_score=Subquery(_candidates().values("score")[:1]))
+    return tasks.alias(top_score=_ranked_score(0))
 
 
 def _batch_ready() -> Q:
@@ -208,7 +223,7 @@ def _batch_ready() -> Q:
 
 def _with_batch_lead(tasks: Any) -> Any:
     return tasks.alias(
-        runner_up_score=Subquery(_candidates().values("score")[1:2]),
+        runner_up_score=_ranked_score(1),
         lead=Round(F("top_score") - F("runner_up_score"), 6),
     )
 
@@ -420,6 +435,48 @@ def _observed(values: Any, labels: dict[str, str] | None = None) -> list[tuple[s
     )
 
 
+# Lower bounds of the confidence bands, highest first; must match `CONFIDENCE`.
+_BANDS: tuple[tuple[str, Decimal], ...] = (("high", Decimal("0.90")), ("middle", Decimal("0.75")))
+
+
+def _confidence_counts(tasks: Any) -> dict[str, int]:
+    """Tasks per confidence band, and how many a batch accept could resolve (#259).
+
+    One query reads each task's top and runner-up score (each computed once, in
+    the SELECT list), and the bands are counted here. Counting with FILTER
+    clauses in SQL inlined both score subqueries into every clause, nine
+    correlated subqueries per task, and the cost estimate made PostgreSQL JIT-
+    compile the query on every request (10 s on 13k open reviews). The batch
+    count uses `review_batch.evaluate_top_candidates`, the rule the batch accept
+    applies.
+    """
+    counts = dict.fromkeys((*CONFIDENCE, "batch"), 0)
+    min_score = review_batch.batch_min_score()
+    margin = review_batch.batch_ambiguity_margin()
+    rows = (
+        tasks.order_by()
+        .annotate(top=_ranked_score(0), runner_up=_ranked_score(1))
+        .values_list("top", "runner_up", "task_type", "processing_job_id")
+    )
+    for top, runner_up, task_type, processing_job_id in rows:
+        if top is None:
+            counts["none"] += 1
+            continue
+        counts[next((band for band, low in _BANDS if top >= low), "low")] += 1
+        eligibility = review_batch.evaluate_top_candidates(
+            [top] if runner_up is None else [top, runner_up],
+            min_score=min_score,
+            ambiguity_margin=margin,
+        )
+        if (
+            eligibility.reason == review_batch.ELIGIBLE
+            and task_type != ReviewTask.TaskType.MULTIPART_WORK
+            and processing_job_id is None
+        ):
+            counts["batch"] += 1
+    return counts
+
+
 def facets(tasks: Any) -> dict[str, Any]:
     """Counts over visible open/claimed tasks, independent of the current selection."""
     states_and_types = list(
@@ -455,10 +512,7 @@ def facets(tasks: Any) -> dict[str, Any]:
         .values_list("source_key", "source_label")
         .annotate(count=Count("pk"))
     )
-    confidence = _with_batch_lead(with_top_score(tasks)).aggregate(
-        **{key: Count("pk", filter=rule) for key, (_, rule) in CONFIDENCE.items()},
-        batch=Count("pk", filter=_batch_ready()),
-    )
+    confidence = _confidence_counts(tasks)
     reason = KeyTextTransform(intake.AUTO_ACCEPT_BLOCKED_KEY, "embedded_metadata")
     language = KeyTextTransform("language", "embedded_metadata")
     return {

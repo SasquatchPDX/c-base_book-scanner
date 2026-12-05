@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 import os
 import re
+from collections.abc import MutableMapping
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _package_version
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from urllib.parse import urlparse
 
 import dj_database_url
@@ -49,6 +50,9 @@ class Settings(BaseSettings):
     allowed_hosts: list[str] = ["localhost", "127.0.0.1", "testserver"]
     default_database_url: str = "sqlite:///db.sqlite3"
     database_url: str | None = None
+    # PostgreSQL JIT for the app's connections (#259). Off by default: the app runs
+    # short queries, and JIT compilation cost seconds on every review-queue load.
+    database_jit: bool = False
     storage_root: str = str(BASE_DIR / "data" / "storage")
     storage_require_existing_root: bool = True
     storage_sentinel_file: str = ""
@@ -399,6 +403,21 @@ TEMPLATES = [
     }
 ]
 
+
+def disable_postgres_jit(database: MutableMapping[str, Any], *, jit: bool) -> None:
+    """Turn PostgreSQL JIT off for this connection unless `jit` (#259).
+
+    Sent as a session setting in the startup packet (libpq `options`), appended to
+    any options the database URL already sets. Other engines are left alone.
+    """
+    if jit or database.get("ENGINE") != "django.db.backends.postgresql":
+        return
+    options = database.setdefault("OPTIONS", {})
+    existing = str(options.get("options", "")).strip()
+    if "jit=" not in existing:
+        options["options"] = f"{existing} -c jit=off".strip()
+
+
 DATABASES = {
     "default": dj_database_url.parse(
         settings.database_url or settings.default_database_url,
@@ -406,6 +425,7 @@ DATABASES = {
         conn_max_age=0,
     )
 }
+disable_postgres_jit(cast(dict[str, Any], DATABASES["default"]), jit=settings.database_jit)
 
 AUTH_PASSWORD_VALIDATORS: list[dict[str, str]] = []
 

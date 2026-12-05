@@ -477,8 +477,9 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
     rows: list[dict[str, Any]] = []
     payload: list[dict[str, Any]] = []
     task_list = list(page_object.object_list)
+    candidates_by_task = metadata_search.current_candidates_by_task(task_list)
     for task in task_list:
-        candidates = list(_review_candidates(task))
+        candidates = candidates_by_task[task.pk]
         eligibility = review_batch.evaluate_top_candidates(
             [candidate.score for candidate in candidates],
             min_score=min_score,

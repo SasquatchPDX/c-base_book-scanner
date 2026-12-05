@@ -27,7 +27,7 @@ import structlog
 from django.contrib.auth.models import AbstractBaseUser
 from django.db import models as django_models
 from django.db import transaction
-from django.db.models import Prefetch, QuerySet
+from django.db.models import Prefetch, Q, QuerySet
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from redis.exceptions import RedisError
@@ -591,6 +591,30 @@ def current_candidates(task: ReviewTask) -> QuerySet[MetadataCandidate]:
     return MetadataCandidate.objects.filter(**source, superseded_at__isnull=True).order_by(
         "-score", "id"
     )
+
+
+def current_candidates_by_task(
+    tasks: Iterable[ReviewTask],
+) -> dict[int, list[MetadataCandidate]]:
+    """`current_candidates` for many tasks in one query (#259): task id -> candidates."""
+    sources = {task.pk: _source_filter(task) for task in tasks}
+    import_ids = {s["import_job_id"] for s in sources.values() if s and "import_job_id" in s}
+    scan_ids = {s["scan_job_id"] for s in sources.values() if s and "scan_job_id" in s}
+    by_source: dict[tuple[str, Any], list[MetadataCandidate]] = {}
+    if import_ids or scan_ids:
+        candidates = MetadataCandidate.objects.filter(
+            Q(import_job_id__in=import_ids) | Q(scan_job_id__in=scan_ids),
+            superseded_at__isnull=True,
+        ).order_by("-score", "id")
+        for candidate in candidates:
+            for field, ids in (("import_job_id", import_ids), ("scan_job_id", scan_ids)):
+                value = getattr(candidate, field)
+                if value in ids:
+                    by_source.setdefault((field, value), []).append(candidate)
+    return {
+        task_id: by_source.get(next(iter(source.items())), []) if source else []
+        for task_id, source in sources.items()
+    }
 
 
 def searches_for_task(task: ReviewTask) -> list[MetadataSearch]:
