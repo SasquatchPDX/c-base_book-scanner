@@ -47,6 +47,30 @@ The previously proposed `library`, `scan`, and `workers` packages do not exist.
 Splitting the large view module is planned in Sprint020; it is not a prerequisite
 for the Sprint019 corrections and does not require changing model app labels.
 
+### Request and worker performance
+
+The catalog prefetches completed variants for each result page. Summary views
+load only the variant ID, book ID and format. The detail view reuses the full
+completed variants for download and conversion options. The review queue loads
+ranked candidates in batches for JSON clients. The HTML queue loads only the
+fields it displays and leaves candidate details to the review page.
+
+Scan job responses reuse prefetched pages and version histories. Progress and
+finalization select source identifiers in batches, preserving the preference for
+successful processed output and checking storage separately. Opening a workspace
+creates missing records one stage at a time across pages so the next stage can
+link to the persisted predecessor. Reloading an intact workspace only reads
+state. Stale links still go through the locked repair path.
+
+Run `uv run pytest -q tests/test_query_counts.py` to compare one and ten
+records. The tests check query growth and read-only refreshes. Large inserts
+can require additional batches to stay within database parameter limits.
+
+The adaptive output filters reuse float32 scratch buffers in the worker.
+Each full-size float32 array on a 6000 × 4000 page takes 96 MB.
+`test_adaptive_filters_match_float32_reference` compares the results with
+the original equations and supplies read-only input pixels.
+
 ### External service dependencies
 
 - LDAP server: authentication authority and group/identity source.

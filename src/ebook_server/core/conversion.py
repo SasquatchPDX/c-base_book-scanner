@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import uuid
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -245,10 +245,14 @@ def describe_plan(plan: ConversionPlan) -> list[dict[str, Any]]:
 
 
 def conversion_options_for_book(book: Book) -> list[dict[str, Any]]:
+    return conversion_options_for_variants(
+        book.file_variants.filter(processing_state=FileVariant.ProcessingState.COMPLETE)
+    )
+
+
+def conversion_options_for_variants(variants: Iterable[FileVariant]) -> list[dict[str, Any]]:
     options: list[dict[str, Any]] = []
-    for variant in book.file_variants.filter(
-        processing_state=FileVariant.ProcessingState.COMPLETE,
-    ):
+    for variant in variants:
         for target_format, route in list_conversion_targets(variant.format).items():
             options.append(
                 {

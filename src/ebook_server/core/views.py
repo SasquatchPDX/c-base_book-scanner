@@ -23,7 +23,7 @@ from django.contrib.auth.decorators import login_required
 from django.core.files.base import File
 from django.core.paginator import Paginator
 from django.db import connections, transaction
-from django.db.models import Count, Q
+from django.db.models import Count, Prefetch, Q, QuerySet
 from django.http import (
     FileResponse,
     HttpRequest,
@@ -175,16 +175,18 @@ def _serialize_scan_todo(todo: ScanTodo) -> dict[str, Any]:
 
 
 def _serialize_scan_page(page: ScanPage) -> dict[str, Any]:
-    active_version = page.active_version()
+    versions = sorted(page.versions.all(), key=lambda version: version.version, reverse=True)
+    active_version = next((v for v in versions if v.is_active), None)
+    open_count = getattr(page, "open_todo_count", None)
+    if open_count is None:
+        open_count = page.todos.filter(state=ScanTodo.State.OPEN).count()
     return {
         "id": str(page.id),
         "logical_sequence_number": page.logical_sequence_number,
         "side": page.side,
-        "open_rescan_todos": page.todos.filter(state=ScanTodo.State.OPEN).count(),
+        "open_rescan_todos": open_count,
         "active_version": _serialize_scan_page_version(active_version),
-        "available_versions": [
-            _serialize_scan_page_version(v) for v in page.versions.order_by("-version")
-        ],
+        "available_versions": [_serialize_scan_page_version(v) for v in versions],
         "created_at": page.created_at.isoformat(),
         "updated_at": page.updated_at.isoformat(),
     }
@@ -243,10 +245,7 @@ def _serialize_scan_job(
     if include_pipeline:
         payload["pipeline"] = scan_pipeline.pipeline_progress(job)
     if include_pages:
-        payload["pages"] = [
-            _serialize_scan_page(page)
-            for page in job.pages.all().order_by("logical_sequence_number", "side")
-        ]
+        payload["pages"] = [_serialize_scan_page(page) for page in scan_pipeline.ordered_pages(job)]
     return payload
 
 
@@ -595,7 +594,7 @@ def _complete_open_rescan_todos(page: ScanPage) -> int:
 
 def _serialize_scan_page_with_thumbnail(page: ScanPage) -> dict[str, Any]:
     payload = _serialize_scan_page(page)
-    if page.active_version():
+    if payload["active_version"]:
         payload["thumbnail"] = _scan_page_thumbnail_url(page)
     return payload
 
@@ -611,26 +610,9 @@ def _serialize_scan_job_with_pages(
     payload = _serialize_scan_job(job, include_pages=False, include_pipeline=True)
     if include_pages:
         payload["pages"] = [
-            _serialize_scan_page_with_thumbnail(page)
-            for page in job.pages.all().order_by("logical_sequence_number", "side")
+            _serialize_scan_page_with_thumbnail(page) for page in scan_pipeline.ordered_pages(job)
         ]
     return payload
-
-
-def _ordered_stages_for_page(page: ScanPage) -> list[ScanTailorStageState]:
-    all_states = {
-        state.stage: state
-        for state in ScanTailorStageState.objects.filter(
-            scan_page=page,
-            scan_job=page.scan_job,
-        )
-    }
-    ordered: list[ScanTailorStageState] = []
-    for stage_name in scantailor.stage_order():
-        state = all_states.get(stage_name)
-        if state is not None:
-            ordered.append(state)
-    return ordered
 
 
 def _scan_page_request_payload(request: HttpRequest) -> dict[str, Any]:
@@ -1183,6 +1165,18 @@ def readiness(request: HttpRequest) -> JsonResponse:
     return JsonResponse({"status": "ready", "dependencies": dependencies})
 
 
+def _catalog_books(*, detail: bool = False) -> QuerySet[Book]:
+    variants = FileVariant.objects.filter(processing_state=FileVariant.ProcessingState.COMPLETE)
+    if not detail:
+        variants = variants.only("book_id", "format")
+    return Book.objects.select_related("front_cover", "back_cover").prefetch_related(
+        "authors",
+        "categories",
+        "genres",
+        Prefetch("file_variants", queryset=variants, to_attr="ready_variants"),
+    )
+
+
 @require_GET
 @login_required
 def library_home(request: HttpRequest) -> HttpResponseBase:
@@ -1192,9 +1186,7 @@ def library_home(request: HttpRequest) -> HttpResponseBase:
     if profile.is_disabled:
         return JsonResponse({"detail": "forbidden"}, status=403)
     if _wants_html(request):
-        recent_books = Book.objects.prefetch_related("authors", "file_variants").order_by(
-            "-created_at",
-        )[:12]
+        recent_books = _catalog_books().order_by("-created_at")[:12]
         return render(
             request,
             "core/library_home.html",
@@ -1242,12 +1234,13 @@ def _serialize_book(
         book_payload["cover_front"] = _serialize_cover(book.front_cover)
     if book.back_cover_id and book.back_cover is not None:
         book_payload["cover_back"] = _serialize_cover(book.back_cover)
-    if include_variants:
+    file_variants: list[FileVariant] | None = getattr(book, "ready_variants", None)
+    if file_variants is None:
         file_variants = list(
-            book.file_variants.filter(
-                processing_state=FileVariant.ProcessingState.COMPLETE,
-            ),
+            book.file_variants.filter(processing_state=FileVariant.ProcessingState.COMPLETE)
         )
+    book_payload["formats_available"] = sorted({variant.format for variant in file_variants})
+    if include_variants:
         variants = [
             {
                 "id": file_variant.id,
@@ -1263,20 +1256,10 @@ def _serialize_book(
             for file_variant in file_variants
         ]
         book_payload["variants"] = variants
-        book_payload["formats_available"] = sorted(
-            {file_variant.format for file_variant in file_variants}
-        )
-    else:
-        book_payload["formats_available"] = sorted(
-            {
-                variant.format
-                for variant in book.file_variants.filter(
-                    processing_state=FileVariant.ProcessingState.COMPLETE,
-                )
-            }
-        )
     if include_conversion_options:
-        book_payload["conversion_options"] = conversion.conversion_options_for_book(book)
+        book_payload["conversion_options"] = conversion.conversion_options_for_variants(
+            file_variants
+        )
     return book_payload
 
 
@@ -1321,13 +1304,7 @@ def library_books(request: HttpRequest) -> HttpResponseBase:
     book_format = request.GET.get("format", "").strip()
     sort = request.GET.get("sort", "-created_at").strip()
 
-    books = Book.objects.all().prefetch_related(
-        "authors",
-        "categories",
-        "genres",
-        "identifiers",
-        "file_variants",
-    )
+    books = _catalog_books()
 
     if query:
         books = books.filter(
@@ -1405,15 +1382,7 @@ def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
     if profile is None:
         return HttpResponseForbidden()
     try:
-        book = Book.objects.prefetch_related(
-            "authors",
-            "categories",
-            "genres",
-            "identifiers",
-            "file_variants",
-            "front_cover",
-            "back_cover",
-        ).get(pk=book_id)
+        book = _catalog_books(detail=True).prefetch_related("identifiers").get(pk=book_id)
     except Book.DoesNotExist:
         return HttpResponseNotFound()
 
@@ -1422,10 +1391,6 @@ def library_book_detail(request: HttpRequest, book_id: int) -> HttpResponseBase:
         include_variants=True,
         include_conversion_options=True,
     )
-    if book.front_cover is not None:
-        payload["cover_front"] = _serialize_cover(book.front_cover)
-    if book.back_cover is not None:
-        payload["cover_back"] = _serialize_cover(book.back_cover)
     payload["identifiers"] = [
         {"kind": identifier.kind, "value": identifier.value}
         for identifier in book.identifiers.all()
@@ -1774,11 +1739,12 @@ def stage_job_status(
 
 
 def _scan_job_queryset(*, with_open_todo_count: bool = False) -> Any:
-    queryset = (
-        ScanJob.objects.select_related("book", "operator")
-        .prefetch_related("pages", "pages__versions")
-        .order_by("-created_at")
-    )
+    pages = ScanPage.objects.annotate(
+        open_todo_count=Count("todos", filter=Q(todos__state=ScanTodo.State.OPEN)),
+    ).prefetch_related("versions")
+    queryset = ScanJob.objects.prefetch_related(
+        Prefetch("pages", queryset=pages),
+    ).order_by("-created_at")
     if with_open_todo_count:
         queryset = queryset.annotate(
             open_rescan_todo_count=Count(
@@ -1836,35 +1802,17 @@ def _scan_job_payload_with_open_todos(job: ScanJob) -> dict[str, Any]:
         include_open_todo_count=True,
         include_pipeline=True,
     )
-    payload["pages"] = [
-        _serialize_scan_page(page)
-        for page in job.pages.all().order_by("logical_sequence_number", "side")
-    ]
+    payload["pages"] = [_serialize_scan_page(page) for page in scan_pipeline.ordered_pages(job)]
     return payload
 
 
-def _ensure_workspace_stage_states(job: ScanJob, page: ScanPage) -> list[ScanTailorStageState]:
-    states: list[ScanTailorStageState] = []
-    for stage in scantailor.stage_order():
-        states.append(
-            scantailor.get_or_create_stage_state(
-                scan_job_id=str(job.id),
-                page_id=str(page.id),
-                stage=stage,
-            ),
-        )
-    return states
-
-
-def _serialize_workspace_page(page: ScanPage) -> dict[str, Any]:
+def _serialize_workspace_page(
+    page: ScanPage,
+    states: list[ScanTailorStageState],
+) -> dict[str, Any]:
     payload = _serialize_scan_page_with_thumbnail(page)
-    payload["stages"] = [_serialize_stage_state(state) for state in _ordered_stages_for_page(page)]
+    payload["stages"] = [_serialize_stage_state(state) for state in states]
     return payload
-
-
-def _scan_workspace_page_payload(job: ScanJob, page: ScanPage) -> dict[str, Any]:
-    _ensure_workspace_stage_states(job, page)
-    return _serialize_workspace_page(page)
 
 
 def _scan_workspace_event_payload(job_id: str) -> dict[str, Any] | None:
@@ -2027,21 +1975,13 @@ def scan_job_workspace(
         return HttpResponseBadRequest("invalid job id")
 
     try:
-        job = (
-            ScanJob.objects.select_related("book", "operator")
-            .prefetch_related(
-                "pages",
-                "pages__versions",
-            )
-            .get(pk=job_id)
-        )
+        job = _scan_job_queryset().select_related("book").get(pk=job_id)
     except (ScanJob.DoesNotExist, ValueError):
         return HttpResponseNotFound()
 
-    pages = []
-    for page in job.pages.all().order_by("logical_sequence_number", "side"):
-        _ensure_workspace_stage_states(job, page)
-        pages.append(_serialize_workspace_page(page))
+    ordered = scan_pipeline.ordered_pages(job)
+    states = scantailor.workspace_states(job, ordered)
+    pages = [_serialize_workspace_page(page, states[page.id]) for page in ordered]
     payload = {
         "job_id": str(job.id),
         "state": job.state,
@@ -2129,18 +2069,17 @@ def scan_page_stages(
         return HttpResponseBadRequest("invalid uuid")
 
     try:
-        job = ScanJob.objects.get(pk=job_id)
-        page = ScanPage.objects.get(pk=page_id, scan_job=job)
-    except (ScanJob.DoesNotExist, ScanPage.DoesNotExist, ValueError):
+        page = ScanPage.objects.select_related("scan_job").get(pk=page_id, scan_job_id=job_id)
+    except (ScanPage.DoesNotExist, ValueError):
         return HttpResponseNotFound()
 
-    _ensure_workspace_stage_states(job, page)
+    states = scantailor.workspace_states(page.scan_job, [page])[page.id]
     return JsonResponse(
         {
-            "job_id": str(job.id),
+            "job_id": str(page.scan_job_id),
             "page_id": str(page.id),
-            "stages": [_serialize_stage_state(state) for state in _ordered_stages_for_page(page)],
-            "count": page.stage_states.count(),
+            "stages": [_serialize_stage_state(state) for state in states],
+            "count": len(states),
         },
     )
 
@@ -2169,23 +2108,29 @@ def scan_page_stage(
     except (ScanPage.DoesNotExist, ValueError):
         return HttpResponseNotFound()
 
+    if request.method == "GET":
+        states = scantailor.workspace_states(page.scan_job, [page])[page.id]
+        state = next(s for s in states if s.stage == normalized_stage)
+        inputs = ("input_stage_state", "input_scan_page_version", "input_storage_identifier")
+        previous_inputs = (
+            state.input_stage_state_id,
+            state.input_scan_page_version_id,
+            state.input_storage_identifier,
+        )
+        _bind_stage_inputs(state, page)
+        if previous_inputs != (
+            state.input_stage_state_id,
+            state.input_scan_page_version_id,
+            state.input_storage_identifier,
+        ):
+            state.save(update_fields=inputs)
+        return JsonResponse(_serialize_workspace_page(page, states))
+
     state = scantailor.get_or_create_stage_state(
         scan_job_id=str(page.scan_job_id),
         page_id=str(page.id),
         stage=normalized_stage,
     )
-    if request.method == "GET":
-        _ensure_workspace_stage_states(page.scan_job, page)
-        _bind_stage_inputs(state, page)
-        state.save(
-            update_fields=[
-                "input_stage_state",
-                "input_scan_page_version",
-                "input_storage_identifier",
-            ],
-        )
-        return JsonResponse(_serialize_workspace_page(page))
-
     if page.scan_job.state not in {
         ScanJob.State.OPEN,
         ScanJob.State.CAPTURING,
@@ -2268,7 +2213,7 @@ def scan_job_stage_batch(
     page_ids = _coerce_uuid_list(payload.get("page_ids"))
 
     if page_ids is None:
-        pages = list(job.pages.all().order_by("logical_sequence_number", "side"))
+        pages = scan_pipeline.ordered_pages(job)
     else:
         all_pages = {str(page.id): page for page in job.pages.all()}
         pages = []
@@ -2494,14 +2439,7 @@ def scan_job_detail(
     if _coerce_uuid(job_id) is None:
         return HttpResponseBadRequest("invalid job id")
     try:
-        job = (
-            ScanJob.objects.select_related("book", "operator")
-            .prefetch_related(
-                "pages",
-                "pages__versions",
-            )
-            .get(pk=job_id)
-        )
+        job = _scan_job_queryset().get(pk=job_id)
     except (ScanJob.DoesNotExist, ValueError):
         return HttpResponseNotFound()
     return JsonResponse(_scan_job_payload(job))
@@ -3296,33 +3234,38 @@ def review_queue(request: HttpRequest) -> HttpResponseBase:
     if profile is None or profile.is_disabled:
         return HttpResponseForbidden()
 
-    tasks = ReviewTask.objects.select_related(
-        "import_job",
-        "import_job__uploader",
-        "scan_job",
-        "scan_job__operator",
-    ).filter(state__in=[ReviewTask.State.OPEN, ReviewTask.State.CLAIMED])
+    tasks = ReviewTask.objects.filter(state__in=[ReviewTask.State.OPEN, ReviewTask.State.CLAIMED])
     if profile.role != "admin":
         tasks = tasks.filter(
             Q(import_job__uploader=profile.user) | Q(scan_job__operator=profile.user)
         )
     tasks = tasks.order_by("-created_at")
 
-    payload = [
-        {
-            **_serialize_task(task),
-            "candidate_count": _review_candidates(task).count(),
-            "candidates": [
-                _serialize_candidate(candidate) for candidate in _review_candidates(task)
-            ],
-        }
-        for task in tasks
-    ]
     if _wants_html(request):
+        rows = list(tasks.only("state", "inferred_title", "inferred_authors", "source_filename"))
         return render(
             request,
             "core/review_queue.html",
-            {"tasks": list(tasks), "items": payload, "count": len(payload)},
+            {"tasks": rows, "count": len(rows)},
+        )
+
+    ranked = MetadataCandidate.objects.defer("raw_payload").order_by("-score")
+    tasks = tasks.select_related("import_job", "scan_job").prefetch_related(
+        Prefetch("import_job__metadata_candidates", queryset=ranked),
+        Prefetch("scan_job__metadata_candidates", queryset=ranked),
+    )
+    payload = []
+    for task in tasks:
+        source = task.import_job or task.scan_job
+        candidates = (
+            [_serialize_candidate(c) for c in source.metadata_candidates.all()] if source else []
+        )
+        payload.append(
+            {
+                **_serialize_task(task),
+                "candidate_count": len(candidates),
+                "candidates": candidates,
+            }
         )
     return JsonResponse({"items": payload, "count": len(payload)})
 
@@ -3341,10 +3284,9 @@ def review_detail(request: HttpRequest, task_id: str) -> HttpResponseBase:
     if not _can_manage_review_task(profile, task):
         return HttpResponseForbidden()
 
+    candidates = _review_candidates(task)
     payload = _serialize_task(task)
-    payload["candidates"] = [
-        _serialize_candidate(candidate) for candidate in _review_candidates(task)
-    ]
+    payload["candidates"] = [_serialize_candidate(candidate) for candidate in candidates]
     if _wants_html(request):
         return render(
             request,
@@ -3352,7 +3294,7 @@ def review_detail(request: HttpRequest, task_id: str) -> HttpResponseBase:
             {
                 "task": task,
                 "payload": payload,
-                "candidates": _review_candidates(task),
+                "candidates": candidates,
                 "books": Book.objects.order_by("title")[:250],
             },
         )

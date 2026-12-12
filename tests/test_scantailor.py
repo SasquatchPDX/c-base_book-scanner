@@ -6,6 +6,7 @@ from collections.abc import AsyncGenerator, Iterable
 from pathlib import Path
 from typing import cast
 
+import cv2
 import numpy as np
 import pytest
 from asgiref.sync import async_to_sync
@@ -1320,6 +1321,37 @@ def test_binarization_keeps_noisy_paper_white_and_ink_black(mode: str) -> None:
     binary = np.asarray(result) > 0
     assert (~binary[~ink_mask]).mean() < 0.02  # paper stays white
     assert (~binary[ink_mask]).mean() > 0.9  # ink stays black
+
+
+@pytest.mark.parametrize("mode", ["sauvola", "wolf", "fox", "window"])
+def test_adaptive_filters_match_float32_reference(mode: str) -> None:
+    gray = np.random.default_rng(42).integers(256, size=(137, 213), dtype=np.uint8)
+    gray.flags.writeable = False
+    pixels = gray.astype(np.float32)
+    mean = cv2.blur(pixels, (31, 31))
+    squares = cv2.blur(pixels * pixels, (31, 31))
+    std = np.sqrt(np.maximum(squares - mean * mean, 0.0))
+    k = 0.33
+    if mode == "fox":
+        threshold = mean - np.maximum(k * std, 0.12 * mean)
+    elif mode == "sauvola":
+        threshold = mean * (1.0 + k * (std / 128.0 - 1.0))
+    elif mode == "wolf":
+        floor = float(np.percentile(pixels[::4, ::4], 1))
+        threshold = (1 - k) * mean + k * floor + k * (std / float(std.max())) * (mean - floor)
+    else:
+        threshold = mean * (1 - k * 0.5)
+
+    result = scantailor._binarize_with_cv2(
+        gray,
+        Image.fromarray(gray),
+        mode,
+        window_size=31,
+        k=k,
+        r=128.0,
+        invert=False,
+    )
+    np.testing.assert_array_equal(np.asarray(result), (pixels > threshold).astype(np.uint8) * 255)
 
 
 # --- pipeline-level behaviour ------------------------------------------------

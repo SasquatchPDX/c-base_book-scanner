@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from math import hypot
 from pathlib import Path
 from typing import Any, Final
+from uuid import UUID
 
 import cv2
 import numpy as np
@@ -24,6 +25,7 @@ from ebook_server.storage import LocalFilesystemStorage
 
 from .models import (
     ProcessingJob,
+    ScanJob,
     ScanPage,
     ScanTailorStageState,
     StorageLocation,
@@ -211,6 +213,75 @@ def _default_algorithm_version(stage: str) -> str:
     return DEFAULT_STAGE_ALGORITHM_VERSION.get(stage, "placeholder-v1")
 
 
+def workspace_states(
+    job: ScanJob,
+    pages: Sequence[ScanPage],
+) -> dict[UUID, list[ScanTailorStageState]]:
+    """Load complete stage chains without writing on every workspace refresh."""
+    chains: dict[UUID, list[ScanTailorStageState]] = {page.id: [] for page in pages}
+    if not pages:
+        return chains
+    states = ScanTailorStageState.objects.filter(scan_job=job)
+    if len(pages) == 1:
+        states = states.filter(scan_page=pages[0])
+    existing = {(state.scan_page_id, state.stage): state for state in states}
+    active = {
+        page.id: next((v for v in page.versions.all() if v.is_active), None) for page in pages
+    }
+
+    for stage in stage_order():
+        missing = []
+        for page in pages:
+            if (page.id, stage) in existing:
+                continue
+            chain = chains[page.id]
+            version = None if chain else active[page.id]
+            missing.append(
+                ScanTailorStageState(
+                    scan_job=job,
+                    scan_page=page,
+                    stage=stage,
+                    algorithm=_default_algorithm(stage),
+                    algorithm_version=_default_algorithm_version(stage),
+                    input_stage_state=chain[-1] if chain else None,
+                    input_scan_page_version=version,
+                    input_storage_identifier=version.storage_identifier if version else "",
+                )
+            )
+        if missing:
+            # Concurrent openers may create the same rows. Read back the winning
+            # IDs before linking the next stage, without overwriting any edits.
+            ScanTailorStageState.objects.bulk_create(missing, ignore_conflicts=True)
+            for state in states.filter(stage=stage):
+                existing[state.scan_page_id, stage] = state
+
+        for page in pages:
+            chain = chains[page.id]
+            state = existing[page.id, stage]
+            version = active[page.id]
+            if (
+                not state.algorithm
+                or not state.algorithm_version
+                or state.input_stage_state_id != (chain[-1].id if chain else None)
+                or (
+                    not chain
+                    and version is not None
+                    and (
+                        state.input_scan_page_version_id != version.id
+                        or state.input_storage_identifier != version.storage_identifier
+                    )
+                )
+            ):
+                # Repair partial or stale chains under the usual row lock.
+                state = get_or_create_stage_state(
+                    scan_job_id=str(job.id),
+                    page_id=str(page.id),
+                    stage=stage,
+                )
+            chain.append(state)
+    return chains
+
+
 @transaction.atomic
 def get_or_create_stage_state(
     *,
@@ -218,8 +289,6 @@ def get_or_create_stage_state(
     page_id: str,
     stage: str,
 ) -> ScanTailorStageState:
-    from .models import ScanJob  # local import to avoid cycle at module import time
-
     scan_job = ScanJob.objects.get(id=scan_job_id)
     scan_page = ScanPage.objects.get(id=page_id)
     predecessor_name = previous_stage(stage)
@@ -1428,44 +1497,45 @@ def _binarize_with_cv2(
         # Local-mean threshold with a *relative* offset below the mean: paper noise
         # stays white, only pixels clearly darker than their surroundings turn black.
         block = _odd_window(window_size)
-        local_mean = cv2.blur(gray.astype(np.float32), (block, block))
-        threshold = local_mean * (1.0 - min(max(k, 0.0), 1.0) * 0.5)
-        output = (gray.astype(np.float32) > threshold).astype(np.uint8) * 255
-    elif mode == "fox":
-        # Niblack-style (mean - k*std) with a floor on the offset so flat, noisy
-        # paper (std ~ 0) is not split in half by noise around its own mean.
+        threshold = cv2.blur(gray.astype(np.float32), (block, block))
+        threshold *= 1.0 - min(max(k, 0.0), 1.0) * 0.5
+        output = (gray > threshold).astype(np.uint8) * 255
+    elif mode in {"fox", "sauvola", "wolf"}:
+        # Each float32 buffer costs 96 MB at 24 MP. Reuse the squared pixels for
+        # variance and standard deviation, keeping the input pixels untouched.
         block = _odd_window(window_size)
-        gray_f = gray.astype(np.float32)
-        local_mean = cv2.blur(gray_f, (block, block))
-        local_sq = cv2.blur(gray_f * gray_f, (block, block))
-        local_std = np.sqrt(np.maximum(local_sq - local_mean * local_mean, 0.0))
-        offset = np.maximum(abs(k) * local_std, 0.12 * local_mean)
-        output = (gray_f > (local_mean - offset)).astype(np.uint8) * 255
-    elif mode == "sauvola":
-        # T = m * (1 + k * (s / r - 1)); box filters keep this fast on 24MP scans.
-        block = _odd_window(window_size)
-        gray_f = gray.astype(np.float32)
-        local_mean = cv2.blur(gray_f, (block, block))
-        local_sq = cv2.blur(gray_f * gray_f, (block, block))
-        local_std = np.sqrt(np.maximum(local_sq - local_mean * local_mean, 0.0))
-        threshold = local_mean * (1.0 + k * (local_std / max(r, 1.0) - 1.0))
-        output = (gray_f > threshold).astype(np.uint8) * 255
-    elif mode == "wolf":
-        # Wolf-Jolion: T = (1-a)*m + a*Min + a*(s/Smax)*(m - Min)
-        block = _odd_window(window_size)
-        gray_f = gray.astype(np.float32)
-        local_mean = cv2.blur(gray_f, (block, block))
-        local_sq = cv2.blur(gray_f * gray_f, (block, block))
-        local_std = np.sqrt(np.maximum(local_sq - local_mean * local_mean, 0.0))
-        floor = float(np.percentile(gray_f[::4, ::4], 1))
-        max_std = max(float(local_std.max()), 1e-3)
-        a_coeff = min(max(k, 0.0), 1.0)
-        threshold = (
-            (1.0 - a_coeff) * local_mean
-            + a_coeff * floor
-            + a_coeff * (local_std / max_std) * (local_mean - floor)
-        )
-        output = (gray_f > threshold).astype(np.uint8) * 255
+        local_std = gray.astype(np.float32)
+        local_mean = cv2.blur(local_std, (block, block))
+        np.square(local_std, out=local_std)
+        cv2.blur(local_std, (block, block), dst=local_std)
+        local_std -= local_mean * local_mean
+        np.maximum(local_std, 0.0, out=local_std)
+        np.sqrt(local_std, out=local_std)
+
+        if mode == "fox":
+            # Floor the Niblack offset to avoid splitting noisy paper in half.
+            local_std *= abs(k)
+            np.maximum(local_std, 0.12 * local_mean, out=local_std)
+            local_mean -= local_std
+        elif mode == "sauvola":
+            # T = m * (1 + k * (s / r - 1))
+            local_std /= max(r, 1.0)
+            local_std -= 1.0
+            local_std *= k
+            local_std += 1.0
+            local_mean *= local_std
+        else:
+            # Wolf-Jolion: T = (1-a)*m + a*Min + a*(s/Smax)*(m - Min)
+            floor = float(np.percentile(gray[::4, ::4].astype(np.float32), 1))
+            max_std = max(float(local_std.max()), 1e-3)
+            a_coeff = min(max(k, 0.0), 1.0)
+            local_std /= max_std
+            local_std *= a_coeff
+            local_std *= local_mean - floor
+            local_mean *= 1.0 - a_coeff
+            local_mean += a_coeff * floor
+            local_mean += local_std
+        output = (gray > local_mean).astype(np.uint8) * 255
     elif mode == "grad":
         # Gradient-aware fallback for bleed-through and uneven lighting.
         blurred = cv2.GaussianBlur(gray, (3, 3), 0)
@@ -1492,7 +1562,7 @@ def _binarize_with_cv2(
 
     if invert:
         output = cv2.bitwise_not(output)
-    return Image.fromarray(output.astype(np.uint8))
+    return Image.fromarray(output.astype(np.uint8, copy=False))
 
 
 def _run_output(

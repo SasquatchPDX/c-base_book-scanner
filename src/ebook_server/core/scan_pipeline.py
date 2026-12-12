@@ -26,6 +26,7 @@ from .models import (
     ProcessingJob,
     ScanJob,
     ScanPage,
+    ScanPageVersion,
     ScanTailorStageState,
     StorageLocation,
 )
@@ -49,41 +50,27 @@ def _library_location() -> StorageLocation:
     return intake._default_storage_location()
 
 
-def _ordered_pages(job: ScanJob) -> list[ScanPage]:
-    return list(job.pages.all().order_by("logical_sequence_number", "side"))
+def ordered_pages(job: ScanJob) -> list[ScanPage]:
+    # Sorting the existing collection also works for prefetched job listings.
+    return sorted(job.pages.all(), key=lambda page: (page.logical_sequence_number, page.side))
 
 
-def _active_output_state(page: ScanPage) -> ScanTailorStageState | None:
-    return (
-        ScanTailorStageState.objects.filter(
-            scan_job=page.scan_job,
-            scan_page=page,
-            stage=ScanTailorStageState.Stage.OUTPUT.value,
-            status=ScanTailorStageState.StageStatus.SUCCESS,
-        )
-        .order_by("-revision", "-created_at")
-        .first()
-    )
-
-
-def _select_page_source_identifier(
-    page: ScanPage,
-    *,
-    allow_raw_pages: bool = True,
-) -> tuple[str, str] | None:
-    output_state = _active_output_state(page)
-    if (
-        output_state is not None
-        and output_state.output_storage_identifier
-        and output_state.output_storage_identifier != ""
-    ):
-        return ("scan_stage_output", output_state.output_storage_identifier)
-
+def _page_sources(job: ScanJob, *, allow_raw_pages: bool) -> dict[uuid.UUID, tuple[str, str]]:
+    """Prefer successful output over the active raw version, as in finalization."""
+    sources: dict[uuid.UUID, tuple[str, str]] = {}
     if allow_raw_pages:
-        active_version = page.active_version()
-        if active_version is not None:
-            return ("scan_page_version", active_version.storage_identifier)
-    return None
+        raw = ScanPageVersion.objects.filter(scan_page__scan_job=job, is_active=True)
+        for page_id, identifier in raw.values_list("scan_page_id", "storage_identifier"):
+            sources[page_id] = ("scan_page_version", identifier)
+
+    outputs = ScanTailorStageState.objects.filter(
+        scan_job=job,
+        stage=ScanTailorStageState.Stage.OUTPUT,
+        status=ScanTailorStageState.StageStatus.SUCCESS,
+    ).exclude(output_storage_identifier="")
+    for page_id, identifier in outputs.values_list("scan_page_id", "output_storage_identifier"):
+        sources[page_id] = ("scan_stage_output", identifier)
+    return sources
 
 
 def _current_cleaned_variant_ids_for_scan_job(job: ScanJob) -> set[int]:
@@ -141,54 +128,31 @@ def invalidate_scan_job_library_artifacts(scan_job: ScanJob | str) -> int:
 
 def pipeline_progress(job: ScanJob) -> dict[str, Any]:
     """Return lightweight completion metadata for scan job users."""
-    pages = _ordered_pages(job)
-    page_count = len(pages)
-    resolved_sources: list[dict[str, Any]] = []
-
+    pages = ordered_pages(job)
+    sources = _page_sources(job, allow_raw_pages=True) if pages else {}
+    storage = _scan_storage()
+    missing = []
+    raw_count = processed_count = 0
     for page in pages:
-        source = _select_page_source_identifier(page)
-        if source is None:
-            resolved_sources.append(
-                {
-                    "page_id": str(page.id),
-                    "status": "missing",
-                    "source": None,
-                },
-            )
-        else:
-            source_kind, source_identifier = source
+        source = sources.get(page.id)
+        if source is not None:
+            source_kind, identifier = source
             try:
-                exists = _scan_storage().resolve_location(source_identifier).is_file()
+                exists = storage.resolve_location(identifier).is_file()
             except ValueError:
                 exists = False
-            resolved_sources.append(
-                {
-                    "page_id": str(page.id),
-                    "status": "ready" if exists else "missing",
-                    "source_kind": source_kind,
-                    "source": source_identifier,
-                    "source_exists": exists,
-                },
-            )
-
-    ready_count = sum(1 for source in resolved_sources if source["status"] == "ready")
-    processed_count = sum(
-        1
-        for source in resolved_sources
-        if source.get("status") == "ready" and source.get("source_kind") == "scan_stage_output"
-    )
-    raw_count = sum(
-        1
-        for source in resolved_sources
-        if source.get("status") == "ready" and source.get("source_kind") == "scan_page_version"
-    )
+            if exists:
+                if source_kind == "scan_stage_output":
+                    processed_count += 1
+                else:
+                    raw_count += 1
+                continue
+        missing.append(str(page.id))
 
     result: dict[str, Any] = {
-        "page_count": page_count,
-        "ready_pages": ready_count,
-        "missing_pages": [
-            entry["page_id"] for entry in resolved_sources if entry["status"] != "ready"
-        ],
+        "page_count": len(pages),
+        "ready_pages": raw_count + processed_count,
+        "missing_pages": missing,
         "processed_pages": processed_count,
         "raw_pages": raw_count,
         "stage_counts": {"output_stage_success": processed_count},
@@ -268,13 +232,14 @@ def _collect_cleaned_sources(
     allow_raw_pages: bool,
 ) -> list[tuple[ScanPage, str, str]]:
     entries: list[tuple[ScanPage, str, str]] = []
-    pages = _ordered_pages(job)
+    pages = ordered_pages(job)
     if not pages:
         raise ScanPipelineError("scan job has no pages")
 
+    sources = _page_sources(job, allow_raw_pages=allow_raw_pages)
     missing_page_ids: list[str] = []
     for page in pages:
-        source = _select_page_source_identifier(page, allow_raw_pages=allow_raw_pages)
+        source = sources.get(page.id)
         if source is None:
             missing_page_ids.append(str(page.id))
             continue
